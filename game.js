@@ -219,9 +219,9 @@ const classOf = (player) => CLASSES[player.cls] || CLASSES.classic;
 //   天赋 = 升级时随机抽三个，白送，纯被动加成
 //   技能 = 自己挑，花技能点，有主动技能（战斗里多出按钮）
 //
-// 一共四层，每层三个技能三选一：点亮了其中一个，另外两个这一局就放弃了。
-// 必须逐层往下点（点了第一层才能点第二层），所以一局最多学四个、花四点。
-// 升级给 1 点，所以大约 4 级能把树走完。
+// 一共六层，每层三个技能三选一：点亮了其中一个，另外两个这一局就放弃了。
+// 必须逐层往下点（点了第一层才能点第二层），所以一局最多学六个、花六点。
+// 升级给 1 点，所以大约 6 级能把树走完。
 const SKILL_TIERS = [
   [
     { key: "smash", name: "强力打击", kind: "active", cooldown: 2,
@@ -259,6 +259,26 @@ const SKILL_TIERS = [
     { key: "leech", name: "生命汲取", kind: "passive",
       text: "吸血 +12%，生命上限 +10",
       run: (p) => { p.lifesteal += 0.12; p.max_hp += 10; p.hp = Math.min(p.max_hp, p.hp + 10); } },
+  ],
+  [
+    { key: "gale", name: "狂风斩", kind: "active", cooldown: 3, mult: 1.5,
+      text: "1.5 倍攻击，冷却 3 回合，稳定输出" },
+    { key: "bulwark", name: "铁壁", kind: "passive",
+      text: "防御 +4",
+      run: (p) => { p.defense += 4; } },
+    { key: "frenzy", name: "狂暴", kind: "passive",
+      text: "攻击 +7，暴击率 +5%",
+      run: (p) => { p.atk += 7; p.crit += 0.05; } },
+  ],
+  [
+    { key: "annihilate", name: "灭杀", kind: "active", cooldown: 6, mult: 2.8, ignoreDef: true,
+      text: "2.8 倍攻击，无视全部护甲，冷却 6 回合" },
+    { key: "immortal", name: "不朽", kind: "passive",
+      text: "生命上限 +40，防御 +3",
+      run: (p) => { p.max_hp += 40; p.hp = Math.min(p.max_hp, p.hp + 40); p.defense += 3; } },
+    { key: "bloodthirst", name: "嗜血", kind: "passive",
+      text: "吸血 +15%",
+      run: (p) => { p.lifesteal += 0.15; } },
   ],
 ];
 
@@ -981,6 +1001,13 @@ function useSkill(player, monster, log, skill, cooldowns) {
     const damage = damageOf(attackOf(player) * 2.2, pierceDefense(player, monster));
     add(log, GOLD + BOLD + "雷霆一击！" + END + " " + PURPLE + monster.name + END +
              " 被劈中，受到 " + GOLD + damage + END + " 点伤害。");
+    dealDamage(player, monster, log, damage, false);
+  } else if (skill.mult) {
+    // 通用主动：伤害倍率写在技能表里，ignoreDef 的技能直接不吃护甲
+    const defense = skill.ignoreDef ? 0 : pierceDefense(player, monster);
+    const damage = damageOf(attackOf(player) * skill.mult, defense);
+    add(log, GOLD + BOLD + skill.name + "！" + END + " " + PURPLE + monster.name + END +
+             " 受到 " + GOLD + damage + END + " 点伤害。");
     dealDamage(player, monster, log, damage, false);
   } else if (skill.key === "shatter") {
     // 碎甲重击：不吃护甲，专门收拾石像鬼、首领这种厚甲怪
