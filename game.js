@@ -98,6 +98,9 @@ const POTIONS = [["回血药水", 25], ["大回血药水", 60]];
 //   pierce 无视防御，你的护甲对它没用
 //   boom   残血自爆，血掉到三成以下就抱着你一起炸
 //   regen  每回合自己回血（比例是最大生命的几分之几）
+//   armor  护甲倍率：石头做的家伙特别硬
+//   thorns 反伤比例：打它会被骨刺扎回来
+//   seeker 法术锁定：你的闪避对它无效
 // 表里的顺序 = 解锁顺序：越靠后越强，只有下得更深才会碰见。
 const MONSTERS = [
   { name: "洞穴鼠",   hp: 10, atk: 4,  reward: 6 },
@@ -108,9 +111,11 @@ const MONSTERS = [
   { name: "苦力怕",   hp: 26, atk: 8,  reward: 20, boom: true },
   { name: "女巫",     hp: 24, atk: 7,  reward: 20, regen: 0.12 },
   { name: "僵尸",     hp: 40, atk: 10, reward: 18 },
-  { name: "石像鬼",   hp: 34, atk: 11, reward: 22 },
+  { name: "石像鬼",   hp: 34, atk: 11, reward: 22, armor: 1.8 },
   { name: "暗影狼",   hp: 42, atk: 13, reward: 26 },
   { name: "地牢领主", hp: 62, atk: 17, reward: 40 },
+  { name: "深渊法师", hp: 30, atk: 16, reward: 30, seeker: true },
+  { name: "骸骨骑士", hp: 48, atk: 14, reward: 30, thorns: 0.25 },
 ];
 
 // ===== 稀有度（装备的颜色）=====
@@ -137,6 +142,8 @@ const AFFIXES = {
   crit:  { name: "暴击率", unit: "%", roll: () => 5 + Math.floor(Math.random() * 11) },
   steal: { name: "吸血",   unit: "%", roll: () => 3 + Math.floor(Math.random() * 8) },
   dodge: { name: "闪避",   unit: "%", roll: () => 3 + Math.floor(Math.random() * 6) },
+  // 破甲：打怪时按比例无视它的护甲，配合按比例减伤的新公式用
+  pierce: { name: "破甲",  unit: "%", roll: () => 10 + Math.floor(Math.random() * 11) },
 };
 const AFFIX_KEYS = Object.keys(AFFIXES);
 
@@ -286,6 +293,12 @@ const guardOf = (p) => p.defense + (p.armor ? p.armor.value : 0) + gearBonus(p, 
 const critOf = (p) => p.crit + gearBonus(p, "crit") / 100;
 const stealOf = (p) => p.lifesteal + gearBonus(p, "steal") / 100;
 const dodgeOf = (p) => p.dodge + gearBonus(p, "dodge") / 100;
+// 破甲最多削 60% 防御，免得把怪扒成裸体
+const pierceOf = (p) => Math.min(60, gearBonus(p, "pierce")) / 100;
+/** 玩家打这只怪时，它实际还剩多少护甲（破甲词缀在这里生效）。 */
+function pierceDefense(player, monster) {
+  return Math.max(0, Math.floor((monster.defense || 0) * (1 - pierceOf(player))));
+}
 const xpNeeded = (level) => level * 20;
 const pickOne = (list) => list[Math.floor(Math.random() * list.length)];
 
@@ -443,7 +456,7 @@ function spawn(depth, boss) {
     hp: Math.floor(base.hp * grow),
     atk: Math.floor(base.atk * (1 + 0.08 * (depth - 1))),
     // 怪也有护甲，跟着深度涨：防止后期玩家一发暴击就把怪整个抹掉
-    defense: Math.floor((depth - 1) * 1.2),
+    defense: Math.floor((depth - 1) * 1.2 * (base.armor || 1)),
     xp: Math.floor(base.reward * grow),
     gold: Math.floor(base.reward * grow),
     // 特长：没有就是 0 / false，后面判断起来不用再分情况
@@ -451,6 +464,9 @@ function spawn(depth, boss) {
     pierce: !!base.pierce,
     boom: !!base.boom,
     regen: base.regen || 0,
+    armor: base.armor || 1,
+    thorns: base.thorns || 0,
+    seeker: !!base.seeker,
   };
   if (boss) {
     monster.name = "首领·" + base.name;
@@ -588,6 +604,9 @@ function monsterTrait(monster) {
   if (monster.pierce) tags.push("无视防御");
   if (monster.boom) tags.push("残血自爆");
   if (monster.regen) tags.push("自我回血");
+  if (monster.armor > 1) tags.push("石肤高防");
+  if (monster.thorns) tags.push("骨刺反伤");
+  if (monster.seeker) tags.push("法术锁定");
   return tags.length ? "   " + GREY + "（" + tags.join("、") + "）" + END : "";
 }
 
@@ -877,14 +896,14 @@ function playerStrike(player, monster, log, heavy) {
       pause(0.5);
       return false;
     }
-    damage = damageOf(attackOf(player) * 2, monster.defense || 0);
+    damage = damageOf(attackOf(player) * 2, pierceDefense(player, monster));
     add(log, BOLD + "重击！" + END + " " + PURPLE + monster.name + END + " 受到 " +
              GOLD + damage + END + " 点伤害。");
   } else {
     // 普通攻击按"暴击率"决定会不会打出双倍伤害（天赋和装备词条能把它堆起来）
     crit = Math.random() < critOf(player);
     const mark = crit ? GOLD + "暴击！" + END + " " : "";
-    damage = damageOf(attackOf(player) * (crit ? 2 : 1), monster.defense || 0);
+    damage = damageOf(attackOf(player) * (crit ? 2 : 1), pierceDefense(player, monster));
     add(log, mark + "你击中 " + PURPLE + monster.name + END + "，造成 " + GOLD + damage + END + " 点伤害。");
   }
   dealDamage(player, monster, log, damage, crit);
@@ -905,6 +924,14 @@ function dealDamage(player, monster, log, damage, crit) {
     const gained = heal(player, stole);
     if (gained > 0) add(log, GREEN + "吸血：你夺回 " + gained + " 点生命。" + END);
   }
+  // 骸骨骑士的骨刺：打它会被反伤；最后一下打死它就不反，免得同归于尽
+  if (monster.thorns > 0 && damage > 0 && monster.hp > 0) {
+    const hurt = Math.max(1, Math.floor(damage * monster.thorns));
+    player.hp -= hurt;
+    if (player.hp < 0) player.hp = 0;
+    flash("red");
+    add(log, RED + monster.name + " 的骨刺扎回来，你受到 " + hurt + " 点伤害。" + END);
+  }
 }
 
 /**
@@ -914,7 +941,7 @@ function dealDamage(player, monster, log, damage, crit) {
 function useSkill(player, monster, log, skill, cooldowns) {
   cooldowns[skill.key] = skill.cooldown;      // 这一场里它要歇这么多回合
   if (skill.key === "smash") {
-    const damage = damageOf(attackOf(player) * 1.6, monster.defense || 0);
+    const damage = damageOf(attackOf(player) * 1.6, pierceDefense(player, monster));
     add(log, GOLD + BOLD + "强力打击！" + END + " " + PURPLE + monster.name + END +
              " 躲不掉，硬吃 " + GOLD + damage + END + " 点伤害。");
     dealDamage(player, monster, log, damage, false);
@@ -922,7 +949,7 @@ function useSkill(player, monster, log, skill, cooldowns) {
     let total = 0;
     for (let i = 0; i < 2 && monster.hp > 0; i++) {
       const crit = Math.random() < critOf(player);
-      const damage = damageOf(attackOf(player) * 0.7 * (crit ? 2 : 1), monster.defense || 0);
+      const damage = damageOf(attackOf(player) * 0.7 * (crit ? 2 : 1), pierceDefense(player, monster));
       total += damage;
       dealDamage(player, monster, log, damage, crit);
     }
@@ -934,7 +961,7 @@ function useSkill(player, monster, log, skill, cooldowns) {
              monster.hp + " 点血，被你一刀处决。" + END);
     dealDamage(player, monster, log, monster.hp, true);
   } else {
-    const damage = damageOf(attackOf(player) * 1.2, monster.defense || 0);
+    const damage = damageOf(attackOf(player) * 1.2, pierceDefense(player, monster));
     add(log, GOLD + BOLD + "斩杀" + END + GREY + "（它血还太多，斩不动）" + END + " " +
              PURPLE + monster.name + END + " 受到 " + GOLD + damage + END + " 点伤害。");
     dealDamage(player, monster, log, damage, false);
@@ -975,7 +1002,7 @@ function monsterStrike(player, monster, log, round) {
     pause(0.8);
     return;
   }
-  if (Math.random() < dodgeOf(player)) {
+  if (!monster.seeker && Math.random() < dodgeOf(player)) {
     add(log, CYAN + "你侧身一闪，" + monster.name + " 扑了个空。" + END);
     pause(0.4);
     return;
@@ -1292,6 +1319,11 @@ async function advance(player, log) {
     await fight(player, spawn(player.depth, true), log);
     return;
   }
+  // 第 8 层起，有一定概率撞上深渊祭坛（卖血换攻击 / 献金回血）
+  if (player.depth >= 8 && Math.random() < ALTAR_ODDS) {
+    await deepAltar(player, log);
+    return;
+  }
   const roll = Math.random();
   if (roll < 0.50) await fight(player, spawn(player.depth), log);
   else if (roll < 0.66) await chest(player, log);
@@ -1449,6 +1481,49 @@ async function floorOneEgg(player, log) {
     const coins = 20 + Math.floor(Math.random() * 21);
     player.gold += coins;
     add(log, GOLD + "布袋里滚出 " + coins + " 枚金币，猫冲你眨眨眼，溜走了。" + END);
+  }
+  pause(0.6);
+}
+
+// ===== 深层事件：深渊祭坛（第 8 层起才有）=====
+const ALTAR_ODDS = 0.16;
+
+async function deepAltar(player, log) {
+  const blood = Math.min(Math.floor(player.max_hp * 0.25), Math.max(0, player.hp - 1));
+  const price = 40 + player.depth * 4;
+  const healAmount = Math.max(10, Math.floor(player.max_hp * 0.4));
+  add(log, PURPLE + "石壁上裂开一座黑色祭坛，凹槽里还留着干涸的血。" + END);
+  show([
+    BOLD + PURPLE + "※ 深渊祭坛" + END, SEP,
+    "祭坛低声呢喃，像是在问你要拿什么来换。",
+    GREY + "卖血换力量：-" + blood + " 生命，攻击 +4" + END,
+    GREY + "献金回血：-" + price + " 金币，回 " + healAmount + " 生命" + END,
+  ], PURPLE);
+
+  const choice = await ask([
+    { key: "1", label: blood > 0 ? "割血换力量（-" + blood + "生命，攻击+4）" : "割血换力量（生命不足）" },
+    { key: "2", label: "献金回血（-" + price + "金币）" },
+    { key: "3", label: "不碰它" },
+  ]);
+
+  if (choice === "1") {
+    if (blood <= 0) {
+      add(log, GREY + "你太虚弱了，祭坛不肯收你的血。" + END);
+    } else {
+      player.hp -= blood;
+      player.atk += 4;
+      add(log, GOLD + "你把血抹在祭坛上，攻击 +4，失去 " + blood + " 点生命。" + END);
+    }
+  } else if (choice === "2") {
+    if (player.gold >= price) {
+      player.gold -= price;
+      const gained = heal(player, healAmount);
+      add(log, GREEN + "金币沉进祭坛，暖流涌上来，恢复 " + gained + " 点生命。" + END);
+    } else {
+      add(log, GREY + "你的金币不够，祭坛毫无反应。" + END);
+    }
+  } else {
+    add(log, GREY + "你绕开了祭坛，它在你背后慢慢合拢。" + END);
   }
   pause(0.6);
 }
