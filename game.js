@@ -442,6 +442,8 @@ function spawn(depth, boss) {
     max_hp: Math.floor(base.hp * grow),
     hp: Math.floor(base.hp * grow),
     atk: Math.floor(base.atk * (1 + 0.08 * (depth - 1))),
+    // 怪也有护甲，跟着深度涨：防止后期玩家一发暴击就把怪整个抹掉
+    defense: Math.floor((depth - 1) * 1.2),
     xp: Math.floor(base.reward * grow),
     gold: Math.floor(base.reward * grow),
     // 特长：没有就是 0 / false，后面判断起来不用再分情况
@@ -456,6 +458,7 @@ function spawn(depth, boss) {
     const boost = 1.5 + 0.03 * depth;        // 血厚：第 5 层 ×1.65，第 15 层 ×1.95
     for (const key of ["max_hp", "hp", "xp", "gold"]) monster[key] = Math.floor(monster[key] * boost);
     monster.atk = Math.floor(monster.atk * (1.2 + 0.01 * depth));   // 攻击也凶，但没血涨得多
+    monster.defense = Math.floor(monster.defense * 1.5);            // 守关的甲更硬
   } else if (Math.random() < mutateChance(depth)) {
     // 变异：血差不多翻倍、攻击更狠，但金币和经验翻好几倍，而且必掉装备
     monster.mutant = true;
@@ -463,6 +466,7 @@ function spawn(depth, boss) {
     monster.max_hp = Math.floor(monster.max_hp * 1.9);
     monster.hp = monster.max_hp;
     monster.atk = Math.floor(monster.atk * 1.4);
+    monster.defense = Math.floor(monster.defense * 1.3);
     monster.xp = Math.floor(monster.xp * 2.5);
     monster.gold = Math.floor(monster.gold * 2.5);
   }
@@ -699,8 +703,20 @@ function heal(player, amount) {
   return player.hp - before;
 }
 
+const SOFT_DEFENSE = 60;
+
+/** 不摇随机数，算“平均一下大概掉多少血”，给首领预警用。 */
+function estimateHit(attack, defense) {
+  if (defense <= 0) return attack;
+  return Math.max(1, Math.round(attack * SOFT_DEFENSE / (SOFT_DEFENSE + defense)));
+}
+
 function damageOf(attack, defense) {
-  return Math.max(1, attack + (Math.floor(Math.random() * 5) - 2) - defense);
+  const raw = Math.max(1, attack + (Math.floor(Math.random() * 5) - 2));
+  if (defense <= 0) return raw;
+  // 按比例减伤：防御再高也挡不掉全部伤害，攻击再高也不会被防御一口气削成 1 点。
+  // （老公式是纯减法，后期要么是 1，要么一下几十点，手感就是“互相秒”。）
+  return Math.max(1, Math.round(raw * SOFT_DEFENSE / (SOFT_DEFENSE + defense)));
 }
 
 async function gainXp(player, amount, log) {
@@ -861,14 +877,14 @@ function playerStrike(player, monster, log, heavy) {
       pause(0.5);
       return false;
     }
-    damage = damageOf(attackOf(player) * 2, 0);
+    damage = damageOf(attackOf(player) * 2, monster.defense || 0);
     add(log, BOLD + "重击！" + END + " " + PURPLE + monster.name + END + " 受到 " +
              GOLD + damage + END + " 点伤害。");
   } else {
     // 普通攻击按"暴击率"决定会不会打出双倍伤害（天赋和装备词条能把它堆起来）
     crit = Math.random() < critOf(player);
     const mark = crit ? GOLD + "暴击！" + END + " " : "";
-    damage = damageOf(attackOf(player) * (crit ? 2 : 1), 0);
+    damage = damageOf(attackOf(player) * (crit ? 2 : 1), monster.defense || 0);
     add(log, mark + "你击中 " + PURPLE + monster.name + END + "，造成 " + GOLD + damage + END + " 点伤害。");
   }
   dealDamage(player, monster, log, damage, crit);
@@ -898,7 +914,7 @@ function dealDamage(player, monster, log, damage, crit) {
 function useSkill(player, monster, log, skill, cooldowns) {
   cooldowns[skill.key] = skill.cooldown;      // 这一场里它要歇这么多回合
   if (skill.key === "smash") {
-    const damage = damageOf(attackOf(player) * 1.6, 0);
+    const damage = damageOf(attackOf(player) * 1.6, monster.defense || 0);
     add(log, GOLD + BOLD + "强力打击！" + END + " " + PURPLE + monster.name + END +
              " 躲不掉，硬吃 " + GOLD + damage + END + " 点伤害。");
     dealDamage(player, monster, log, damage, false);
@@ -906,7 +922,7 @@ function useSkill(player, monster, log, skill, cooldowns) {
     let total = 0;
     for (let i = 0; i < 2 && monster.hp > 0; i++) {
       const crit = Math.random() < critOf(player);
-      const damage = damageOf(attackOf(player) * 0.7 * (crit ? 2 : 1), 0);
+      const damage = damageOf(attackOf(player) * 0.7 * (crit ? 2 : 1), monster.defense || 0);
       total += damage;
       dealDamage(player, monster, log, damage, crit);
     }
@@ -918,7 +934,7 @@ function useSkill(player, monster, log, skill, cooldowns) {
              monster.hp + " 点血，被你一刀处决。" + END);
     dealDamage(player, monster, log, monster.hp, true);
   } else {
-    const damage = damageOf(attackOf(player) * 1.2, 0);
+    const damage = damageOf(attackOf(player) * 1.2, monster.defense || 0);
     add(log, GOLD + BOLD + "斩杀" + END + GREY + "（它血还太多，斩不动）" + END + " " +
              PURPLE + monster.name + END + " 受到 " + GOLD + damage + END + " 点伤害。");
     dealDamage(player, monster, log, damage, false);
@@ -943,6 +959,12 @@ function skillChoices(player, cooldowns) {
  * 出手前先按"闪避"判定，闪开了就一点伤害都不吃。
  */
 function monsterStrike(player, monster, log, round) {
+  // 第 12 回合起狂暴：拖得太久的仗必须分出胜负，
+  // 不然“玩家打不动 + 女巫自己回血”会无限僵持下去。
+  if (round >= 12) {
+    if (round === 12) add(log, RED + BOLD + monster.name + " 狂暴了！它的攻击开始节节攀升。" + END);
+    monster.atk = Math.ceil(monster.atk * 1.12);
+  }
   // 残血自爆：血掉到三成以下它就抱着你一起炸，这一下躲不掉
   if (monster.boom && monster.hp <= monster.max_hp * 0.3) {
     const hurt = damageOf(monster.atk * 2.5, guardOf(player));
@@ -1109,7 +1131,7 @@ async function bossWarning(player, monster) {
     BOLD + RED + "首领挡路！" + END, SEP,
     PURPLE + monster.name + END + "   " + GREY + "Lv." + monster.level + END,
     "敌血 " + bar(monster.hp, monster.max_hp, 18, PURPLE) + monsterTrait(monster),
-    "敌攻 " + monster.atk + "   预计每回合承受 " + Math.max(1, monster.atk - guardOf(player)) + " 点",
+    "敌攻 " + monster.atk + "   预计每回合承受 " + estimateHit(monster.atk, guardOf(player)) + " 点",
     SEP,
     "你的 生命 " + player.hp + "/" + player.max_hp + "   攻击 " + attackOf(player) +
       "   防御 " + guardOf(player),
@@ -1439,9 +1461,11 @@ async function play() {
     if (Math.random() < EGG_ODDS) await floorOneEgg(player, log);
     while (player.hp > 0) {
       renderAdventure(player, log);
-      // 「技能」按钮上带着没花掉的技能点，一眼就知道还有东西没点
+      // 「技能」按钮上带着没花掉的技能点，一眼就知道还有东西没点。
+      // 树点满了就别再挂数字，否则按钮一直亮着、进去却没东西可点。
+      const canLearn = player.points > 0 && player.skills.length < SKILL_TIERS.length;
       const choices = CHOICES_ADVENTURE.map((one) =>
-        one.key === "5" && player.points > 0 ? { key: "5", label: "技能 " + player.points } : one);
+        one.key === "5" && canLearn ? { key: "5", label: "技能 " + player.points } : one);
       const choice = await ask(choices);
 
       if (choice === "1") {
