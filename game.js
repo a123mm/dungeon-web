@@ -219,9 +219,9 @@ const classOf = (player) => CLASSES[player.cls] || CLASSES.classic;
 //   天赋 = 升级时随机抽三个，白送，纯被动加成
 //   技能 = 自己挑，花技能点，有主动技能（战斗里多出按钮）
 //
-// 一共三层，每层两个技能二选一：点亮了其中一个，另一个这一局就放弃了。
-// 必须逐层往下点（点了第一层才能点第二层），所以一局最多学三个、花三点。
-// 升级给 1 点，所以大约 3 级能把树走完。
+// 一共四层，每层两个技能二选一：点亮了其中一个，另一个这一局就放弃了。
+// 必须逐层往下点（点了第一层才能点第二层），所以一局最多学四个、花四点。
+// 升级给 1 点，所以大约 4 级能把树走完。
 const SKILL_TIERS = [
   [
     { key: "smash", name: "强力打击", kind: "active", cooldown: 2,
@@ -242,6 +242,13 @@ const SKILL_TIERS = [
     { key: "warspirit", name: "战意", kind: "passive",
       text: "攻击 +5，暴击率 +10%",
       run: (p) => { p.atk += 5; p.crit += 0.10; } },
+  ],
+  [
+    { key: "shatter", name: "碎甲重击", kind: "active", cooldown: 4,
+      text: "1.8 倍攻击，无视全部护甲（破甲流的终点）" },
+    { key: "resolve", name: "不屈意志", kind: "passive",
+      text: "生命上限 +25，防御 +2",
+      run: (p) => { p.max_hp += 25; p.hp = Math.min(p.max_hp, p.hp + 25); p.defense += 2; } },
   ],
 ];
 
@@ -955,6 +962,12 @@ function useSkill(player, monster, log, skill, cooldowns) {
     }
     add(log, GOLD + BOLD + "二连击！" + END + " " + PURPLE + monster.name + END +
              " 一共挨了 " + GOLD + total + END + " 点伤害。");
+  } else if (skill.key === "shatter") {
+    // 碎甲重击：不吃护甲，专门收拾石像鬼、首领这种厚甲怪
+    const damage = damageOf(attackOf(player) * 1.8, 0);
+    add(log, GOLD + BOLD + "碎甲重击！" + END + " " + PURPLE + monster.name + END +
+             " 的护甲被打穿，受到 " + GOLD + damage + END + " 点伤害。");
+    dealDamage(player, monster, log, damage, false);
   } else if (monster.hp <= monster.max_hp * 0.35) {
     // 斩杀：血少了就一刀带走
     add(log, RED + BOLD + "斩杀！" + END + " " + PURPLE + monster.name + END + " 只剩 " +
