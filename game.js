@@ -219,7 +219,7 @@ const classOf = (player) => CLASSES[player.cls] || CLASSES.classic;
 //   天赋 = 升级时随机抽三个，白送，纯被动加成
 //   技能 = 自己挑，花技能点，有主动技能（战斗里多出按钮）
 //
-// 一共四层，每层两个技能二选一：点亮了其中一个，另一个这一局就放弃了。
+// 一共四层，每层三个技能三选一：点亮了其中一个，另外两个这一局就放弃了。
 // 必须逐层往下点（点了第一层才能点第二层），所以一局最多学四个、花四点。
 // 升级给 1 点，所以大约 4 级能把树走完。
 const SKILL_TIERS = [
@@ -229,12 +229,17 @@ const SKILL_TIERS = [
     { key: "tough", name: "坚韧", kind: "passive",
       text: "生命上限 +20，防御 +1",
       run: (p) => { p.max_hp += 20; p.hp = Math.min(p.max_hp, p.hp + 20); p.defense += 1; } },
+    { key: "thrust", name: "突刺", kind: "active", cooldown: 2,
+      text: "1.3 倍攻击，冷却短，适合稳扎稳打" },
   ],
   [
     { key: "double", name: "二连击", kind: "active", cooldown: 3,
       text: "连打两下，每下 0.7 倍攻击（各自判定暴击）" },
     { key: "aura", name: "吸血光环", kind: "passive",
       text: "每回合自动回 3% 生命上限" },
+    { key: "eagle", name: "鹰眼", kind: "passive",
+      text: "暴击率 +10%，闪避 +5%",
+      run: (p) => { p.crit += 0.10; p.dodge += 0.05; } },
   ],
   [
     { key: "execute", name: "斩杀", kind: "active", cooldown: 4,
@@ -242,6 +247,8 @@ const SKILL_TIERS = [
     { key: "warspirit", name: "战意", kind: "passive",
       text: "攻击 +5，暴击率 +10%",
       run: (p) => { p.atk += 5; p.crit += 0.10; } },
+    { key: "thunder", name: "雷霆一击", kind: "active", cooldown: 5,
+      text: "2.2 倍攻击，冷却长，留给硬仗" },
   ],
   [
     { key: "shatter", name: "碎甲重击", kind: "active", cooldown: 4,
@@ -249,6 +256,9 @@ const SKILL_TIERS = [
     { key: "resolve", name: "不屈意志", kind: "passive",
       text: "生命上限 +25，防御 +2",
       run: (p) => { p.max_hp += 25; p.hp = Math.min(p.max_hp, p.hp + 25); p.defense += 2; } },
+    { key: "leech", name: "生命汲取", kind: "passive",
+      text: "吸血 +12%，生命上限 +10",
+      run: (p) => { p.lifesteal += 0.12; p.max_hp += 10; p.hp = Math.min(p.max_hp, p.hp + 10); } },
   ],
 ];
 
@@ -962,6 +972,16 @@ function useSkill(player, monster, log, skill, cooldowns) {
     }
     add(log, GOLD + BOLD + "二连击！" + END + " " + PURPLE + monster.name + END +
              " 一共挨了 " + GOLD + total + END + " 点伤害。");
+  } else if (skill.key === "thrust") {
+    const damage = damageOf(attackOf(player) * 1.3, pierceDefense(player, monster));
+    add(log, GOLD + BOLD + "突刺！" + END + " " + PURPLE + monster.name + END +
+             " 被刺穿，受到 " + GOLD + damage + END + " 点伤害。");
+    dealDamage(player, monster, log, damage, false);
+  } else if (skill.key === "thunder") {
+    const damage = damageOf(attackOf(player) * 2.2, pierceDefense(player, monster));
+    add(log, GOLD + BOLD + "雷霆一击！" + END + " " + PURPLE + monster.name + END +
+             " 被劈中，受到 " + GOLD + damage + END + " 点伤害。");
+    dealDamage(player, monster, log, damage, false);
   } else if (skill.key === "shatter") {
     // 碎甲重击：不吃护甲，专门收拾石像鬼、首领这种厚甲怪
     const damage = damageOf(attackOf(player) * 1.8, 0);
