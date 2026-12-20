@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0a0e0a">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
 <title>地牢</title>
 <style>
   /* ---------- 整个页面的样子：黑底、等宽字、绿字，跟游戏里的终端一个风格 ---------- */
@@ -321,6 +324,14 @@ async function boot() {
 }
 
 boot();
+
+// 注册 Service Worker：让游戏能离线玩、能「添加到主屏幕」当 APP 用。
+// 注册失败（比如本地 file:// 打开）也不影响游戏本身。
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  });
+}
 </script>
 </body>
 </html>
