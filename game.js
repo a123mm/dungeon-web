@@ -90,8 +90,8 @@ function toHtml(text) {
 
 
 // ===== 三、数据 =====
-const WEAPONS = [["铁剑", 3], ["精灵匕首", 5], ["秘银战斧", 8], ["龙牙巨剑", 12]];
-const ARMORS = [["皮甲", 2], ["锁子甲", 4], ["秘银胸甲", 7]];
+const WEAPONS = [["铁剑", 3], ["精灵匕首", 5], ["秘银战斧", 8], ["暗影狼牙", 10], ["龙牙巨剑", 12], ["龙鳞战斧", 14]];
+const ARMORS = [["皮甲", 2], ["锁子甲", 4], ["秘银胸甲", 7], ["暗影披风", 8], ["龙鳞胸甲", 10]];
 const POTIONS = [["回血药水", 25], ["大回血药水", 60]];
 // 怪物池。名字, 生命, 攻击, 战利品基数；后面几个是"特长"（没写就是普通怪）：
 //   dodge  闪避率，打它有这么多概率挥空
@@ -101,6 +101,10 @@ const POTIONS = [["回血药水", 25], ["大回血药水", 60]];
 //   armor  护甲倍率：石头做的家伙特别硬
 //   thorns 反伤比例：打它会被骨刺扎回来
 //   seeker 法术锁定：你的闪避对它无效
+//   split  分裂：被打死时裂成两只更小的（只裂一次）
+//   flee   会逃跑：每回合有概率溜走，但金币和掉落特别肥
+//   mirror 镜像：每回合把攻击抬到跟你一样高，逼你速战速决
+//   curse  诅咒：打中你时挂上持续掉血，战后才会好
 // 表里的顺序 = 解锁顺序：越靠后越强，只有下得更深才会碰见。
 const MONSTERS = [
   { name: "洞穴鼠",   hp: 10, atk: 4,  reward: 6 },
@@ -116,6 +120,10 @@ const MONSTERS = [
   { name: "地牢领主", hp: 62, atk: 17, reward: 40 },
   { name: "深渊法师", hp: 30, atk: 16, reward: 30, seeker: true },
   { name: "骸骨骑士", hp: 48, atk: 14, reward: 30, thorns: 0.25 },
+  { name: "分裂史莱姆", hp: 44, atk: 9,  reward: 24, split: true },
+  { name: "宝藏哥布林", hp: 30, atk: 6,  reward: 60, flee: 0.35, dodge: 0.2 },
+  { name: "镜像魔",   hp: 55, atk: 12, reward: 34, mirror: true },
+  { name: "诅咒术士", hp: 46, atk: 13, reward: 32, curse: true, seeker: true },
 ];
 
 // ===== 稀有度（装备的颜色）=====
@@ -146,6 +154,34 @@ const AFFIXES = {
   pierce: { name: "破甲",  unit: "%", roll: () => 10 + Math.floor(Math.random() * 11) },
 };
 const AFFIX_KEYS = Object.keys(AFFIXES);
+
+// ===== 套装（武器 + 护甲 同系列就触发额外加成）=====
+// 按装备的"基础名"分系列：凑齐一套（武器和护甲各一件同系列）就点亮套装效果。
+// 加成是"穿着时实时生效"的，不写进存档数值——换掉一件就立刻失效，老存档也不受影响。
+const ITEM_SET = {
+  "精灵匕首": "shadow", "暗影狼牙": "shadow", "暗影披风": "shadow",
+  "龙牙巨剑": "dragon", "龙鳞战斧": "dragon", "龙鳞胸甲": "dragon",
+  "秘银战斧": "mithril", "秘银胸甲": "mithril", "秘银护腕": "mithril",
+};
+const SETS = {
+  shadow:  { name: "暗影", color: PURPLE, bonus: { crit: 0.15, dodge: 0.10 }, text: "暴击 +15%  闪避 +10%" },
+  dragon:  { name: "龙鳞", color: RED,    bonus: { atk: 6, def: 3 },          text: "攻击 +6  防御 +3" },
+  mithril: { name: "秘银", color: CYAN,   bonus: { def: 4, steal: 0.10 },     text: "防御 +4  吸血 +10%" },
+};
+const setOfItem = (item) => (item && ITEM_SET[item.name]) || null;
+
+/** 当前穿着的武器+护甲凑齐了哪套？没凑齐返回 null。 */
+function activeSet(player) {
+  const w = setOfItem(player.weapon);
+  const a = setOfItem(player.armor);
+  return w && w === a ? SETS[w] : null;
+}
+
+/** 套装给某条属性加了多少（crit/dodge/steal 是小数，atk/def 是整数）。 */
+function setBonus(player, key) {
+  const set = activeSet(player);
+  return set ? (set.bonus[key] || 0) : 0;
+}
 
 /** 一条词条写成文字，例：暴击率 +12% */
 function affixText(affix) {
@@ -292,7 +328,37 @@ const hasSkill = (player, key) => (player.skills || []).includes(key);
 const SAVE_FIELDS = ["level", "max_hp", "hp", "atk", "defense",
                      "gold", "xp", "kills", "depth", "weapon", "armor", "bag",
                      "crit", "lifesteal", "dodge", "talents", "cls",
-                     "skills", "points"];
+                     "skills", "points", "achievements", "best_depth"];
+
+// ===== 成就（解锁称号，记进存档）=====
+// check(p) 返回 true 就解锁；每个成就只解锁一次。best_depth 记这一局到过的最深层。
+const ACHIEVEMENTS = [
+  { key: "first_blood", name: "初出茅庐", text: "击败第一只怪物",     check: (p) => p.kills >= 1 },
+  { key: "slayer",      name: "屠夫",     text: "累计击败 25 只怪物",  check: (p) => p.kills >= 25 },
+  { key: "depth5",      name: "深入险境", text: "到达第 5 层",         check: (p) => (p.best_depth || p.depth) >= 5 },
+  { key: "depth10",     name: "地牢行者", text: "到达第 10 层",        check: (p) => (p.best_depth || p.depth) >= 10 },
+  { key: "depth15",     name: "深渊来客", text: "到达第 15 层",        check: (p) => (p.best_depth || p.depth) >= 15 },
+  { key: "depth20",     name: "无底之人", text: "到达第 20 层",        check: (p) => (p.best_depth || p.depth) >= 20 },
+  { key: "rich",        name: "腰缠万贯", text: "持有 1000 金币",      check: (p) => p.gold >= 1000 },
+  { key: "level10",     name: "身经百战", text: "达到 10 级",          check: (p) => p.level >= 10 },
+  { key: "set",         name: "套装大师", text: "激活任意一套套装",    check: (p) => !!activeSet(p) },
+  { key: "legendary",   name: "传说收藏家", text: "拥有一件传说装备",  check: (p) => [p.weapon, p.armor, ...p.bag].some((i) => i && i.rarity === "legendary") },
+];
+const ACH_BY_KEY = {};
+for (const a of ACHIEVEMENTS) ACH_BY_KEY[a.key] = a;
+
+/** 检查有没有新成就解锁，解锁了就记下来并在日志里喊一声。 */
+function checkAchievements(player, log) {
+  if (!player.achievements) player.achievements = [];
+  for (const a of ACHIEVEMENTS) {
+    if (player.achievements.includes(a.key)) continue;
+    if (a.check(player)) {
+      player.achievements.push(a.key);
+      add(log, GOLD + BOLD + "🏆 成就解锁「" + a.name + "」" + END + GREY + "——" + a.text + END);
+      flash("white");
+    }
+  }
+}
 
 /** 造一件开局装备：数值写死、普通品质、没有词条、耐久按普通品质给。 */
 function starterGear(kind, name, value) {
@@ -307,6 +373,7 @@ function newPlayer(cls = "classic") {
   const player = { level: 1, max_hp: info.max_hp, hp: info.max_hp, atk: info.atk,
                    defense: info.defense, crit: info.crit, lifesteal: 0, dodge: info.dodge,
                    talents: [], skills: [], points: 0, cls: cls,
+                   achievements: [], best_depth: 1,
                    gold: 0, xp: 0, kills: 0, depth: 1, weapon: null, armor: null, bag: [] };
   // 白送的装备：战士两件，刺客和法师各一把武器
   if (info.start.weapon) player.weapon = starterGear("weapon", info.start.weapon[0], info.start.weapon[1]);
@@ -324,12 +391,12 @@ function gearBonus(player, key) {
   return total;
 }
 
-const attackOf = (p) => p.atk + (p.weapon ? p.weapon.value : 0) + gearBonus(p, "atk");
-const guardOf = (p) => p.defense + (p.armor ? p.armor.value : 0) + gearBonus(p, "def");
-// 暴击、吸血、闪避：天赋加的 + 装备词条加的（词条存的是整数，例如 12 表示 12%）
-const critOf = (p) => p.crit + gearBonus(p, "crit") / 100;
-const stealOf = (p) => p.lifesteal + gearBonus(p, "steal") / 100;
-const dodgeOf = (p) => p.dodge + gearBonus(p, "dodge") / 100;
+const attackOf = (p) => p.atk + (p.weapon ? p.weapon.value : 0) + gearBonus(p, "atk") + setBonus(p, "atk");
+const guardOf = (p) => p.defense + (p.armor ? p.armor.value : 0) + gearBonus(p, "def") + setBonus(p, "def");
+// 暴击、吸血、闪避：天赋加的 + 装备词条加的（词条存的是整数，例如 12 表示 12%）+ 套装加成
+const critOf = (p) => p.crit + gearBonus(p, "crit") / 100 + setBonus(p, "crit");
+const stealOf = (p) => p.lifesteal + gearBonus(p, "steal") / 100 + setBonus(p, "steal");
+const dodgeOf = (p) => p.dodge + gearBonus(p, "dodge") / 100 + setBonus(p, "dodge");
 // 破甲最多削 60% 防御，免得把怪扒成裸体
 const pierceOf = (p) => Math.min(60, gearBonus(p, "pierce")) / 100;
 /** 玩家打这只怪时，它实际还剩多少护甲（破甲词缀在这里生效）。 */
@@ -458,6 +525,7 @@ const CHOICES_ADVENTURE = [
   { key: "5", label: "技能" },
   { key: "3", label: "休息" }, { key: "4", label: "离开地牢" },
   { key: "S", label: "存档" }, { key: "L", label: "读档" },
+  { key: "A", label: "成就" },
 ];
 const CHOICES_COMBAT = [
   { key: "1", label: "攻击" }, { key: "2", label: "重击" },
@@ -479,10 +547,11 @@ const MUTANT_TITLES = ["狂暴的", "变异的", "发狂的", "漆黑的"];
 const mutateChance = (depth) => Math.min(0.22, 0.08 + depth * 0.01);
 
 function spawn(depth, boss) {
-  // 池子是一个跟着深度往上挪的窗口：每往下两层，整窗口往前挪一格。
+  // 池子是一个跟着深度往上挪的窗口：每往下 1.5 层，整窗口往前挪一格。
   // 所以深处碰到的都是跟那一层相称的怪——老写法是"越深越杂"，
   // 结果第 20 层还可能抽到 10 点血的洞穴鼠，厚甲职业靠挨打只掉 1 点就能无限磨。
-  const center = Math.min(MONSTERS.length - 2, Math.floor(depth / 2));
+  // （怪物池扩到 17 只后把步长从 /2 调成 /1.5，新怪才不至于要到 30 层才露面。）
+  const center = Math.min(MONSTERS.length - 2, Math.floor(depth / 1.5));
   const pool = MONSTERS.slice(center, center + 3);
   const base = pickOne(pool);
   const grow = 1 + 0.18 * (depth - 1);
@@ -504,7 +573,16 @@ function spawn(depth, boss) {
     armor: base.armor || 1,
     thorns: base.thorns || 0,
     seeker: !!base.seeker,
+    split: !!base.split,
+    flee: base.flee || 0,
+    mirror: !!base.mirror,
+    curse: !!base.curse,
   };
+  // 宝藏哥布林：血薄但跑得飞快，金币翻好几倍，是"追着打就发财"的肥羊
+  if (monster.flee) {
+    monster.gold = Math.floor(monster.gold * 3);
+    monster.xp = Math.floor(monster.xp * 1.5);
+  }
   if (boss) {
     monster.name = "首领·" + base.name;
     monster.boss = true;
@@ -523,6 +601,23 @@ function spawn(depth, boss) {
     monster.xp = Math.floor(monster.xp * 2.5);
     monster.gold = Math.floor(monster.gold * 2.5);
   }
+  return monster;
+}
+
+// ===== 精英怪：比普通怪强一档，必掉紫装 + 金币雨，名字带「精英·」 =====
+const ELITE_ODDS = 0.12;   // 非首领层撞上精英房的概率
+
+function spawnElite(depth) {
+  const monster = spawn(depth, false);
+  monster.elite = true;
+  monster.mutant = false;                 // 精英就是精英，不叠变异
+  monster.name = "精英·" + monster.name.replace(/^(狂暴的|变异的|发狂的|漆黑的)/, "");
+  monster.max_hp = Math.floor(monster.max_hp * 1.6);
+  monster.hp = monster.max_hp;
+  monster.atk = Math.floor(monster.atk * 1.25);
+  monster.defense = Math.floor(monster.defense * 1.3);
+  monster.xp = Math.floor(monster.xp * 2);
+  monster.gold = Math.floor(monster.gold * 2.5);
   return monster;
 }
 
@@ -620,7 +715,18 @@ function statusRows(player) {
     "经验 " + bar(player.xp, xpNeeded(player.level), 20, CYAN),
     "武器 " + weapon + "   护甲 " + armor,
     talentRow(player),
+    setRow(player),
   ];
+}
+
+/** 套装那一行：凑齐了就亮出套装名和加成，没凑齐就提示还差哪件。 */
+function setRow(player) {
+  const set = activeSet(player);
+  if (set) return "套装 " + set.color + BOLD + set.name + "套" + END + "  " + GREEN + set.text + END;
+  // 只穿了一件套装件：提示再凑一件同系列就能激活
+  const half = setOfItem(player.weapon) || setOfItem(player.armor);
+  if (half) return "套装 " + GREY + SETS[half].name + "套（再穿一件同系列激活）" + END;
+  return "套装 " + GREY + "武器+护甲同系列可激活" + END;
 }
 
 function renderAdventure(player, log) {
@@ -636,6 +742,7 @@ function renderAdventure(player, log) {
 /** 把怪物的特长写成一小句，跟在血条后面（普通怪就是空的）。 */
 function monsterTrait(monster) {
   const tags = [];
+  if (monster.elite) tags.push("精英");
   if (monster.mutant) tags.push("变异");
   if (monster.dodge) tags.push("闪避极高");
   if (monster.pierce) tags.push("无视防御");
@@ -644,12 +751,16 @@ function monsterTrait(monster) {
   if (monster.armor > 1) tags.push("石肤高防");
   if (monster.thorns) tags.push("骨刺反伤");
   if (monster.seeker) tags.push("法术锁定");
+  if (monster.split) tags.push("死亡分裂");
+  if (monster.flee) tags.push("携宝逃窜");
+  if (monster.mirror) tags.push("镜像模仿");
+  if (monster.curse) tags.push("诅咒缠身");
   return tags.length ? "   " + GREY + "（" + tags.join("、") + "）" + END : "";
 }
 
 function renderCombat(player, monster, log) {
-  // 变异的怪名字是红的，普通怪是紫的，扫一眼就知道这只不一般
-  const nameColor = monster.mutant ? RED + BOLD : PURPLE;
+  // 变异/精英的怪名字是红的，普通怪是紫的，扫一眼就知道这只不一般
+  const nameColor = (monster.mutant || monster.elite) ? RED + BOLD : PURPLE;
   const rows = [
     nameColor + monster.name + END + "   " + GREY + "Lv." + monster.level + END,
     "敌血 " + bar(monster.hp, monster.max_hp, 18, PURPLE) + monsterTrait(monster),
@@ -869,6 +980,20 @@ async function openSkills(player, log) {
   }
 }
 
+/** 成就界面：列出全部成就，解锁的亮金色，没解锁的灰着。 */
+async function openAchievements(player, log) {
+  const unlocked = player.achievements || [];
+  const rows = [BOLD + GOLD + "成就" + END + "   " + GREY + unlocked.length + "/" + ACHIEVEMENTS.length + END, SEP];
+  for (const a of ACHIEVEMENTS) {
+    const got = unlocked.includes(a.key);
+    rows.push((got ? GOLD + "🏆 " + BOLD + a.name + END : GREY + "🔒 " + a.name + END) +
+              "   " + (got ? GREEN : GREY) + a.text + END);
+  }
+  rows.push(SEP, GREY + "最深纪录：第 " + (player.best_depth || player.depth) + " 层" + END);
+  show(rows, GOLD);
+  await ask([{ key: "0", label: "返回" }]);
+}
+
 async function victory(player, monster, log) {
   player.kills += 1;
   player.gold += monster.gold;
@@ -885,6 +1010,18 @@ async function victory(player, monster, log) {
     add(log, lootColor(loot) + "你夺走了 " + gearWrap(loot, itemName(loot)) + qualityTag(loot) + "！" + END);
     if (loot.perfect) flash("white");   // 爆出极品，全屏白光一闪
     pause(0.8);
+  } else if (monster.elite) {
+    // 精英房：必掉一件紫装，再撒一把金币雨
+    const loot = randomItem(player.depth, true, "epic");
+    if (player.bag.length >= BAG_LIMIT) makeRoom(player, log);
+    player.bag.push(loot);
+    const bonus = (15 + Math.floor(Math.random() * 16)) * player.depth;
+    player.gold += bonus;
+    add(log, PURPLE + BOLD + "精英轰然倒地！" + END + lootColor(loot) + "你夺走 " + gearWrap(loot, itemName(loot)) + qualityTag(loot) + END);
+    add(log, GOLD + "金币雨哗啦啦落下，额外拾到 " + bonus + " 枚金币！" + END);
+    if (loot.perfect) flash("white");
+    flash("gold");
+    pause(0.8);
   } else if (monster.mutant) {
     // 变异怪不掉药水，只掉装备，而且至少是蓝的
     const loot = randomItem(player.depth, true, Math.random() < 0.5 ? "epic" : "rare");
@@ -894,6 +1031,14 @@ async function victory(player, monster, log) {
       if (loot.perfect) flash("white");
       pause(0.8);
     }
+  } else if (monster.flee) {
+    // 宝藏哥布林：追上了就发一笔——金币已经翻倍，再必掉一件至少蓝装
+    const loot = randomItem(player.depth, true, Math.random() < 0.4 ? "epic" : "rare");
+    if (player.bag.length >= BAG_LIMIT) makeRoom(player, log);
+    player.bag.push(loot);
+    add(log, GOLD + "你逮住了宝藏哥布林，钱袋和宝贝都归你：" + itemName(loot) + qualityTag(loot) + "！" + END);
+    if (loot.perfect) flash("white");
+    pause(0.8);
   } else if (Math.random() < 0.28) {
     const item = randomItem(player.depth, Math.random() < 0.45);
     if (player.bag.length < BAG_LIMIT) {
@@ -904,6 +1049,7 @@ async function victory(player, monster, log) {
     }
   }
   await gainXp(player, monster.xp, log);
+  checkAchievements(player, log);
 }
 
 /** 背包满了：丢掉一件最不值钱的装备，腾个格子出来。 */
@@ -1046,6 +1192,15 @@ function skillChoices(player, cooldowns) {
  * 出手前先按"闪避"判定，闪开了就一点伤害都不吃。
  */
 function monsterStrike(player, monster, log, round) {
+  // 镜像魔：每回合把自己的攻击抬到跟你当前攻击一样高（至少不低于原值），
+  // 你越强它越凶，逼你速战速决、别靠堆攻击硬磨。
+  if (monster.mirror) {
+    const mimic = attackOf(player);
+    if (mimic > monster.atk) {
+      monster.atk = mimic;
+      if (round === 1) add(log, PURPLE + monster.name + " 映出你的身影，攻击攀升到 " + mimic + "！" + END);
+    }
+  }
   // 第 12 回合起狂暴：拖得太久的仗必须分出胜负，
   // 不然“玩家打不动 + 女巫自己回血”会无限僵持下去。
   if (round >= 12) {
@@ -1098,6 +1253,25 @@ function monsterStrike(player, monster, log, round) {
       pause(0.35);
     }
   }
+  // 诅咒术士：打中你就挂上持续掉血的诅咒（刷新成 3 回合）。战斗里每回合结算，战后自动消散。
+  if (monster.curse && player.hp > 0) {
+    player.curseTurns = 3;
+    player.curseDmg = Math.max(2, Math.floor(monster.atk * 0.25));
+    add(log, PURPLE + monster.name + " 在你身上刻下诅咒，接下来几回合会持续掉血！" + END);
+  }
+}
+
+/**
+ * 诅咒结算：每回合末扣一点血。curseTurns / curseDmg 是临时字段，
+ * 不进存档（战斗结束就清零），所以老存档完全不受影响。
+ */
+function tickCurse(player, log) {
+  if (!player.curseTurns || player.curseTurns <= 0) return;
+  player.curseTurns -= 1;
+  const hurt = player.curseDmg || 2;
+  player.hp = Math.max(0, player.hp - hurt);
+  flash("red");
+  add(log, PURPLE + "诅咒灼烧着你，流失 " + hurt + " 点生命。" + END);
 }
 
 async function useItem(player, index, log) {
@@ -1165,7 +1339,40 @@ function wearGear(player, log) {
   }
 }
 
+/** 分裂史莱姆死后裂出来的小只：血薄攻低，奖励也少，不会再裂。 */
+function splitChild(parent) {
+  const hp = Math.max(4, Math.floor(parent.max_hp * 0.4));
+  return {
+    name: "小史莱姆", level: parent.level,
+    max_hp: hp, hp: hp,
+    atk: Math.max(2, Math.floor(parent.atk * 0.6)),
+    defense: Math.floor((parent.defense || 0) * 0.5),
+    xp: Math.max(1, Math.floor(parent.xp * 0.3)),
+    gold: Math.max(1, Math.floor(parent.gold * 0.3)),
+    dodge: 0, pierce: false, boom: false, regen: 0, armor: 1,
+    thorns: 0, seeker: false, split: false, flee: 0, mirror: false, curse: false,
+  };
+}
+
+/**
+ * 一场遭遇的外壳：先打本体，打完清掉诅咒；
+ * 如果是分裂怪且被打死（不是逃跑），就裂成两只小的接着打（首领不裂，免得没完没了）。
+ */
 async function fight(player, monster, log) {
+  await fightCore(player, monster, log);
+  player.curseTurns = 0;       // 诅咒只在战斗里生效，战后消散
+  player.curseDmg = 0;
+  if (monster.hp <= 0 && monster.split && !monster.boss && !monster.splitDone) {
+    monster.splitDone = true;
+    add(log, GREEN + BOLD + monster.name + " 啪地裂成两只小史莱姆，扑了上来！" + END);
+    pause(0.6);
+    for (let i = 0; i < 2 && player.hp > 0; i++) {
+      await fight(player, splitChild(monster), log);
+    }
+  }
+}
+
+async function fightCore(player, monster, log) {
   if (monster.boss && !(await bossWarning(player, monster))) {
     add(log, GREY + "你退回石阶，避开了 " + monster.name + "。" + END);
     pause(0.6);
@@ -1199,9 +1406,18 @@ async function fight(player, monster, log) {
     }
     if (player.hp > 0) {
       round += 1;
+      // 宝藏哥布林：每回合有概率抱着钱袋溜走，你追不上就白忙一场（所以要先手秒它）
+      if (monster.flee && Math.random() < monster.flee) {
+        add(log, GOLD + monster.name + " 抱着钱袋一溜烟钻进了石缝，没影了！" + END);
+        pause(0.6);
+        return;
+      }
       monsterStrike(player, monster, log, round);
       // 自爆的怪会把自己炸死，那也算你打赢了
       if (monster.hp <= 0) { await victory(player, monster, log); return; }
+      // 诅咒持续掉血（诅咒术士挂上的）
+      tickCurse(player, log);
+      if (player.hp <= 0) return;
       // 吸血光环是回合结束回血，挨完打才结算
       if (hasSkill(player, "aura")) {
         const gained = heal(player, Math.max(1, Math.floor(player.max_hp * 0.03)));
@@ -1251,6 +1467,51 @@ async function chest(player, log) {
   if (item) {
     if (player.bag.length < BAG_LIMIT) player.bag.push(item);
     else add(log, RED + "可惜背包满了，只能把它丢下。" + END);
+  }
+  pause(0.7);
+}
+
+// ===== 神秘宝箱：赌运气。花一笔金币开箱，可能爆极品，也可能开出陷阱 =====
+async function mysteryBox(player, log) {
+  const price = 25 + player.depth * 6;
+  add(log, PURPLE + "一只缠着锁链的黑匣子嵌在墙里，匣面刻着：“命运，标价出售。”" + END);
+  show([
+    BOLD + PURPLE + "※ 神秘宝箱" + END, SEP,
+    "不知道里面是宝是祸——开箱要付 " + GOLD + price + " 金币" + END,
+    GREY + "可能：极品装备 / 一大笔金币 / 高级药水 / 也可能是陷阱" + END,
+    "你的金币 " + GOLD + player.gold + END,
+  ], PURPLE);
+  const choice = await ask([
+    { key: "1", label: "开箱（-" + price + "金币）" },
+    { key: "2", label: "不碰它" },
+  ]);
+  if (choice === "2") { add(log, GREY + "你绕开了黑匣子，锁链在背后轻轻晃。" + END); pause(0.5); return; }
+  if (player.gold < price) { add(log, GREY + "金币不够，匣子纹丝不动。" + END); pause(0.5); return; }
+  player.gold -= price;
+  pause(0.7);
+  const roll = Math.random();
+  if (roll < 0.30) {
+    // 极品装备：强制史诗以上，且大概率摇满
+    const loot = randomItem(player.depth, true, Math.random() < 0.35 ? "legendary" : "epic");
+    loot.perfect = true;
+    if (player.bag.length >= BAG_LIMIT) makeRoom(player, log);
+    player.bag.push(loot);
+    add(log, lootColor(loot) + BOLD + "匣子弹开，金光冲天——" + gearWrap(loot, itemName(loot)) + rainbow("★极品") + "！" + END);
+    flash("white");
+  } else if (roll < 0.55) {
+    const coins = (30 + Math.floor(Math.random() * 31)) * player.depth;
+    player.gold += coins;
+    add(log, GOLD + "匣子里滚出 " + coins + " 枚金币，叮当作响！" + END);
+    flash("gold");
+  } else if (roll < 0.78) {
+    const item = { kind: "potion", name: "大回血药水", value: 60 };
+    if (player.bag.length < BAG_LIMIT) player.bag.push(item);
+    add(log, GREEN + "匣中静静躺着一瓶 " + item.name + "。" + END);
+  } else {
+    const damage = damageOf(10 + player.depth * 3, guardOf(player));
+    player.hp = Math.max(0, player.hp - damage);
+    flash("red");
+    add(log, RED + BOLD + "匣中喷出毒针！你受到 " + damage + " 点伤害。" + END);
   }
   pause(0.7);
 }
@@ -1370,8 +1631,124 @@ async function shop(player, log) {
   }
 }
 
+// ===== 铁匠铺：强化身上装备 / 合成背包里的两件同部位装备 =====
+// 强化：花金币把武器或护甲的基础值 +1，最多强化 5 次（记在 item.enhance 上，跟着存档走）。
+// 合成：选背包里两件同部位装备，熔成一件——基础值取两者较高者再 +2，品质取较高者，
+//       词条合并去重（最多 3 条），耐久回满。两件材料消失，产物进背包。
+const ENHANCE_MAX = 5;
+const enhancePrice = (item) => 30 + (item.enhance || 0) * 25 + player_depth_price(item);
+function player_depth_price(item) { return (item.value || 0) * 4; }
+
+async function blacksmith(player, log) {
+  add(log, GOLD + "火星四溅，一个赤膊的铁匠抡着锤子：“要打磨，还是熔了重铸？”" + END);
+  pause(0.6);
+  let notice = "";
+  while (true) {
+    const rows = [BOLD + "铁匠铺" + END + "   " + GREY + "你有 " + player.gold + " 金币" + END, SEP];
+    const w = player.weapon, a = player.armor;
+    rows.push("[1] 强化武器 " + (w ? itemName(w) + " +" + w.value + "（已强化 " + (w.enhance || 0) + "/" + ENHANCE_MAX + "）" : GREY + "空手" + END));
+    if (w && (w.enhance || 0) < ENHANCE_MAX) rows.push("    " + GREY + "花 " + enhancePrice(w) + " 金，攻击 +1" + END);
+    rows.push("[2] 强化护甲 " + (a ? itemName(a) + " +" + a.value + "（已强化 " + (a.enhance || 0) + "/" + ENHANCE_MAX + "）" : GREY + "布衣" + END));
+    if (a && (a.enhance || 0) < ENHANCE_MAX) rows.push("    " + GREY + "花 " + enhancePrice(a) + " 金，防御 +1" + END);
+    rows.push("[3] 合成装备 " + GREY + "（背包里两件同部位 → 一件更强）" + END);
+    if (notice) rows.push(SEP, notice);
+    show(rows, GOLD);
+
+    const choice = await ask([
+      { key: "1", label: "强化武器" },
+      { key: "2", label: "强化护甲" },
+      { key: "3", label: "合成装备" },
+      { key: "0", label: "离开" },
+    ]);
+    notice = "";
+    if (choice === "0") { add(log, GREY + "铁匠又抡起了锤子。" + END); pause(0.4); return; }
+    if (choice === "1" || choice === "2") {
+      const item = choice === "1" ? player.weapon : player.armor;
+      if (!item) notice = RED + "这个部位空着，没东西可强化。" + END;
+      else if ((item.enhance || 0) >= ENHANCE_MAX) notice = GREY + "已经强化到顶了。" + END;
+      else if (player.gold < enhancePrice(item)) notice = RED + "钱不够。" + END;
+      else {
+        player.gold -= enhancePrice(item);
+        item.value += 1;
+        item.enhance = (item.enhance || 0) + 1;
+        notice = GREEN + "叮叮当当——" + item.name + " 基础值 +1，现在 +" + item.value + "。" + END;
+        flash("gold");
+      }
+      pause(0.6);
+      continue;
+    }
+    // 合成
+    notice = await forgeMerge(player, log);
+    pause(0.6);
+  }
+}
+
+/** 合成子界面：列出背包里的装备，选两件同部位的熔成一件。返回一句提示。 */
+async function forgeMerge(player, log) {
+  const gear = player.bag.map((item, i) => ({ item, i })).filter((x) => x.item.kind !== "potion");
+  if (gear.length < 2) return GREY + "背包里至少要有两件装备才能合成。" + END;
+  const rows = [BOLD + "合成：先选第一件" + END + "   " + GREY + "点「返回」取消" + END, SEP];
+  gear.forEach((x, n) => {
+    const lines = itemRows(player, x.item);
+    rows.push("[" + (n + 1) + "] " + lines[0]);
+  });
+  show(rows, GOLD);
+  const choices = gear.map((x, n) => ({ key: String(n + 1), label: (n + 1) + " " + x.item.name }));
+  choices.push({ key: "0", label: "返回" });
+  const c1 = await ask(choices);
+  if (c1 === "0") return "";
+  const first = gear[Number(c1) - 1];
+
+  // 第二件只能选同部位的
+  const matches = gear.filter((x) => x.i !== first.i && x.item.kind === first.item.kind);
+  if (!matches.length) return GREY + "没有另一件同部位的装备能跟它合成。" + END;
+  const rows2 = [BOLD + "合成：再选一件同部位的" + END + "   " + GREY + "第一件：" + first.item.name + END, SEP];
+  matches.forEach((x, n) => {
+    const lines = itemRows(player, x.item);
+    rows2.push("[" + (n + 1) + "] " + lines[0]);
+  });
+  show(rows2, GOLD);
+  const choices2 = matches.map((x, n) => ({ key: String(n + 1), label: (n + 1) + " " + x.item.name }));
+  choices2.push({ key: "0", label: "返回" });
+  const c2 = await ask(choices2);
+  if (c2 === "0") return "";
+  const second = matches[Number(c2) - 1];
+
+  const merged = mergeItems(first.item, second.item);
+  // 从背包里删掉两件材料（按原下标从大到小删，免得错位），产物塞进去
+  const idxs = [first.i, second.i].sort((a, b) => b - a);
+  for (const i of idxs) player.bag.splice(i, 1);
+  player.bag.push(merged);
+  add(log, GOLD + BOLD + "炉火轰鸣，两件装备熔成了一件：" + itemName(merged) + " +" + merged.value + qualityTag(merged) + END);
+  flash("white");
+  return GREEN + "合成成功：" + merged.name + " +" + merged.value + "，收进背包。" + END;
+}
+
+/** 把两件同部位装备熔成一件：基础值取高者 +2，品质取高者，词条合并去重最多 3 条，耐久回满。 */
+function mergeItems(a, b) {
+  const rank = { common: 0, rare: 1, epic: 2, legendary: 3 };
+  const rarity = rank[a.rarity] >= rank[b.rarity] ? a.rarity : b.rarity;
+  const info = RARITIES[rarity];
+  const value = Math.max(a.value, b.value) + 2;
+  const seen = new Set();
+  const affixes = [];
+  for (const affix of [...(a.affixes || []), ...(b.affixes || [])]) {
+    if (seen.has(affix.key)) continue;
+    seen.add(affix.key);
+    affixes.push({ key: affix.key, value: affix.value });
+    if (affixes.length >= 3) break;
+  }
+  return {
+    kind: a.kind, name: a.value >= b.value ? a.name : b.name,
+    rarity, value, perfect: false, affixes,
+    durability: info.durability, max_durability: info.durability,
+  };
+}
+
 async function advance(player, log) {
   player.depth += 1;
+  player.best_depth = Math.max(player.best_depth || 1, player.depth);
+  checkAchievements(player, log);
   add(log, "你沿着石阶下到第 " + player.depth + " 层。");
   pause(0.4);
   // 第 5、10、15… 层是固定首领，不掷骰子，它就在楼梯口等着
@@ -1385,12 +1762,17 @@ async function advance(player, log) {
     return;
   }
   const roll = Math.random();
-  if (roll < 0.50) await fight(player, spawn(player.depth), log);
-  else if (roll < 0.66) await chest(player, log);
-  else if (roll < 0.76) await fountain(player, log);
-  else if (roll < 0.86) await shop(player, log);
-  else if (roll < 0.94) await trap(player, log);
-  else if (roll < 0.98) await portal(player, log);
+  if (roll < 0.44) {
+    // 非首领层有小概率撞进精英房：怪更强，但必掉紫装 + 金币雨
+    await fight(player, Math.random() < ELITE_ODDS ? spawnElite(player.depth) : spawn(player.depth), log);
+  }
+  else if (roll < 0.56) await chest(player, log);
+  else if (roll < 0.64) await fountain(player, log);
+  else if (roll < 0.72) await shop(player, log);
+  else if (roll < 0.80) await blacksmith(player, log);
+  else if (roll < 0.87) await mysteryBox(player, log);
+  else if (roll < 0.93) await trap(player, log);
+  else if (roll < 0.97) await portal(player, log);
   else {
     add(log, GREY + "这一层空荡荡的，只有滴水声。" + END);
     pause(0.5);
@@ -1417,6 +1799,9 @@ async function loadFromCloud(slot) {
   const res = await api("/api/load?slot=" + slot);
   if (!res.data || !res.data.player) return null;
   const player = Object.assign(newPlayer(), res.data.player);
+  // 老存档没有这两个新字段，就地补默认，不会坏档
+  if (!Array.isArray(player.achievements)) player.achievements = [];
+  if (typeof player.best_depth !== "number") player.best_depth = player.depth || 1;
   return [player, (res.data.log || []).map(String)];
 }
 
@@ -1609,6 +1994,8 @@ async function play() {
         await openBag(player, log);
       } else if (choice === "5") {
         await openSkills(player, log);
+      } else if (choice === "A") {
+        await openAchievements(player, log);
       } else if (choice === "3") {
         await rest(player, log);
       } else if (choice === "S") {
