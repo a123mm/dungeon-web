@@ -328,7 +328,36 @@ const hasSkill = (player, key) => (player.skills || []).includes(key);
 const SAVE_FIELDS = ["level", "max_hp", "hp", "atk", "defense",
                      "gold", "xp", "kills", "depth", "weapon", "armor", "bag",
                      "crit", "lifesteal", "dodge", "talents", "cls",
-                     "skills", "points", "achievements", "best_depth"];
+                     "skills", "points", "achievements", "best_depth",
+                     "pet", "prestige", "seen_monsters", "seen_items", "element"];
+
+// ===== 元素克制（火/冰/雷）=====
+// 玩家开局选一个元素亲和；怪物也有元素。打克制元素 ×1.5，被克 ×0.7，同系或无关 ×1。
+// 火克雷、雷克冰、冰克火（循环克制）。
+const ELEMENTS = {
+  fire:     { name: "火", color: RED,    beats: "lightning" },
+  ice:      { name: "冰", color: CYAN,   beats: "fire" },
+  lightning:{ name: "雷", color: GOLD,   beats: "ice" },
+};
+const ELEMENT_KEYS = Object.keys(ELEMENTS);
+/** 玩家元素打怪物元素的倍率。 */
+function elementMult(playerElement, monsterElement) {
+  if (!playerElement || !monsterElement) return 1;
+  if (ELEMENTS[playerElement] && ELEMENTS[playerElement].beats === monsterElement) return 1.5;
+  if (ELEMENTS[monsterElement] && ELEMENTS[monsterElement].beats === playerElement) return 0.7;
+  return 1;
+}
+
+// ===== 宠物（地牢里救的小帮手，每回合帮砍一刀）=====
+const PET_KINDS = {
+  wolf:    { name: "小狼",   color: GREY,   text: "每回合帮砍一刀（你攻击的 35%）", mult: 0.35 },
+  sprite:  { name: "小精灵", color: CYAN,   text: "每回合回你 3% 生命上限",          heal: 0.03 },
+  drake:   { name: "幼龙",   color: RED,    text: "每回合喷火（你攻击的 50%）",      mult: 0.50 },
+};
+
+// ===== 转生（prestige）：到第 20 层可转生，重置但留永久加成 =====
+const PRESTIGE_DEPTH = 20;
+const prestigeBonus = (n) => ({ atk: n * 3, hp: n * 20, gold: n * 0.10 });  // 每转：攻+3 血+20 金币+10%
 
 // ===== 成就（解锁称号，记进存档）=====
 // check(p) 返回 true 就解锁；每个成就只解锁一次。best_depth 记这一局到过的最深层。
@@ -360,6 +389,59 @@ function checkAchievements(player, log) {
   }
 }
 
+// ===== 图鉴：见过的怪 / 捡过的装备都点亮，集齐有奖励 =====
+function recordSeen(player, monster, item) {
+  if (!player.seen_monsters) player.seen_monsters = [];
+  if (!player.seen_items) player.seen_items = [];
+  if (monster) {
+    const base = monster.name.replace(/^(狂暴的|变异的|发狂的|漆黑的|精英·|首领·)/, "");
+    if (!player.seen_monsters.includes(base)) player.seen_monsters.push(base);
+  }
+  if (item && item.kind !== "potion" && !player.seen_items.includes(item.name)) {
+    player.seen_items.push(item.name);
+  }
+}
+
+// ===== 宠物：每回合帮玩家一下（攻击型砍一刀，回复型加血）=====
+function petAct(player, monster, log) {
+  const pet = player.pet;
+  if (!pet) return;
+  const kind = PET_KINDS[pet.kind];
+  if (!kind) return;
+  if (kind.heal) {
+    const gained = heal(player, Math.max(1, Math.floor(player.max_hp * kind.heal)));
+    if (gained > 0) add(log, CYAN + kind.name + " 绕着你飞了一圈，恢复 " + gained + " 点生命。" + END);
+  } else if (kind.mult && monster && monster.hp > 0) {
+    const damage = Math.max(1, Math.round(damageOf(attackOf(player) * kind.mult * (pet.level || 1) * 0.6, pierceDefense(player, monster))));
+    monster.hp -= damage;
+    floatDamage("-" + damage, false);
+    add(log, kind.color + kind.name + " 扑上去咬了一口，造成 " + damage + " 点伤害。" + END);
+  }
+}
+
+// ===== 转生：到第 20 层后可重置，保留永久加成（攻/血/金币掉率）=====
+function doPrestige(player, log) {
+  player.prestige = (player.prestige || 0) + 1;
+  const n = player.prestige;
+  const bonus = prestigeBonus(n);
+  // 重置成一个新的 1 级角色，但保留转生次数、图鉴、成就、宠物
+  const fresh = newPlayer(player.cls);
+  fresh.prestige = n;
+  fresh.seen_monsters = player.seen_monsters || [];
+  fresh.seen_items = player.seen_items || [];
+  fresh.achievements = player.achievements || [];
+  fresh.pet = player.pet;
+  fresh.element = player.element;
+  // 永久加成直接写进底子
+  fresh.atk += bonus.atk;
+  fresh.max_hp += bonus.hp;
+  fresh.hp = fresh.max_hp;
+  add(log, GOLD + BOLD + "✦ 转生成功！第 " + n + " 世 ✦" + END);
+  add(log, GREEN + "永久加成：攻击 +" + bonus.atk + "  生命上限 +" + bonus.hp + "  金币获取 +" + Math.round(bonus.gold * 100) + "%" + END);
+  flash("white");
+  return fresh;
+}
+
 /** 造一件开局装备：数值写死、普通品质、没有词条、耐久按普通品质给。 */
 function starterGear(kind, name, value) {
   const info = RARITIES.common;
@@ -374,6 +456,7 @@ function newPlayer(cls = "classic") {
                    defense: info.defense, crit: info.crit, lifesteal: 0, dodge: info.dodge,
                    talents: [], skills: [], points: 0, cls: cls,
                    achievements: [], best_depth: 1,
+                   pet: null, prestige: 0, seen_monsters: [], seen_items: [], element: null,
                    gold: 0, xp: 0, kills: 0, depth: 1, weapon: null, armor: null, bag: [] };
   // 白送的装备：战士两件，刺客和法师各一把武器
   if (info.start.weapon) player.weapon = starterGear("weapon", info.start.weapon[0], info.start.weapon[1]);
@@ -525,7 +608,7 @@ const CHOICES_ADVENTURE = [
   { key: "5", label: "技能" },
   { key: "3", label: "休息" }, { key: "4", label: "离开地牢" },
   { key: "S", label: "存档" }, { key: "L", label: "读档" },
-  { key: "A", label: "成就" },
+  { key: "A", label: "成就" }, { key: "C", label: "图鉴" },
 ];
 const CHOICES_COMBAT = [
   { key: "1", label: "攻击" }, { key: "2", label: "重击" },
@@ -577,6 +660,7 @@ function spawn(depth, boss) {
     flee: base.flee || 0,
     mirror: !!base.mirror,
     curse: !!base.curse,
+    element: pickOne(ELEMENT_KEYS),     // 每只怪随机带一个元素，给元素克制用
   };
   // 宝藏哥布林：血薄但跑得飞快，金币翻好几倍，是"追着打就发财"的肥羊
   if (monster.flee) {
@@ -590,6 +674,8 @@ function spawn(depth, boss) {
     for (const key of ["max_hp", "hp", "xp", "gold"]) monster[key] = Math.floor(monster[key] * boost);
     monster.atk = Math.floor(monster.atk * (1.2 + 0.01 * depth));   // 攻击也凶，但没血涨得多
     monster.defense = Math.floor(monster.defense * 1.5);            // 守关的甲更硬
+    monster.phase = 1;                     // 多阶段首领：血掉到 2/3、1/3 换阶段
+    monster.base_atk = monster.atk;        // 记住基础攻击，阶段提升按它算
   } else if (Math.random() < mutateChance(depth)) {
     // 变异：血差不多翻倍、攻击更狠，但金币和经验翻好几倍，而且必掉装备
     monster.mutant = true;
@@ -716,7 +802,23 @@ function statusRows(player) {
     "武器 " + weapon + "   护甲 " + armor,
     talentRow(player),
     setRow(player),
+    companionRow(player),
   ];
+}
+
+/** 宠物 / 元素 / 转生那一行：有就显示，没有就提示。 */
+function companionRow(player) {
+  const parts = [];
+  if (player.element && ELEMENTS[player.element]) {
+    const e = ELEMENTS[player.element];
+    parts.push(e.color + e.name + "系" + END);
+  }
+  if (player.pet && PET_KINDS[player.pet.kind]) {
+    const k = PET_KINDS[player.pet.kind];
+    parts.push(k.color + "宠物 " + k.name + END);
+  }
+  if (player.prestige > 0) parts.push(GOLD + "第 " + player.prestige + " 世" + END);
+  return parts.length ? parts.join("   ") : GREY + "尚无宠物 / 元素" + END;
 }
 
 /** 套装那一行：凑齐了就亮出套装名和加成，没凑齐就提示还差哪件。 */
@@ -761,9 +863,13 @@ function monsterTrait(monster) {
 function renderCombat(player, monster, log) {
   // 变异/精英的怪名字是红的，普通怪是紫的，扫一眼就知道这只不一般
   const nameColor = (monster.mutant || monster.elite) ? RED + BOLD : PURPLE;
+  const elemTag = monster.element && ELEMENTS[monster.element]
+    ? "  " + ELEMENTS[monster.element].color + ELEMENTS[monster.element].name + "系" + END : "";
+  const phaseTag = monster.boss && monster.phase ? "  " + RED + "阶段 " + monster.phase + END : "";
   const rows = [
-    nameColor + monster.name + END + "   " + GREY + "Lv." + monster.level + END,
+    nameColor + monster.name + END + "   " + GREY + "Lv." + monster.level + END + elemTag + phaseTag,
     "敌血 " + bar(monster.hp, monster.max_hp, 18, PURPLE) + monsterTrait(monster),
+    "能量 " + bar(player.energy || 0, ENERGY_MAX, 18, GOLD) + (player.energy >= ENERGY_MAX ? "  " + GOLD + BOLD + "大招就绪" + END : ""),
     SEP,
   ];
   rows.push(...statusRows(player));
@@ -994,10 +1100,53 @@ async function openAchievements(player, log) {
   await ask([{ key: "0", label: "返回" }]);
 }
 
+/** 图鉴界面：怪物和装备各列一行，见过的点亮。 */
+async function openCodex(player, log) {
+  const seenM = player.seen_monsters || [];
+  const seenI = player.seen_items || [];
+  const rows = [BOLD + CYAN + "图鉴" + END + "   " + GREY + "怪 " + seenM.length + "/" + MONSTERS.length +
+                "  装备 " + seenI.length + "/" + (WEAPONS.length + ARMORS.length) + END, SEP];
+  rows.push(BOLD + "怪物" + END);
+  for (const m of MONSTERS) {
+    const got = seenM.includes(m.name);
+    rows.push((got ? GREEN + "✔ " + m.name + END : GREY + "？ ？？？" + END));
+  }
+  rows.push(SEP, BOLD + "装备" + END);
+  for (const [name] of [...WEAPONS, ...ARMORS]) {
+    const got = seenI.includes(name);
+    rows.push((got ? GREEN + "✔ " + name + END : GREY + "？ ？？？" + END));
+  }
+  show(rows, CYAN);
+  await ask([{ key: "0", label: "返回" }]);
+}
+
+/** 转生界面：到第 20 层后可重置，保留永久加成。 */
+async function openPrestige(player, log) {
+  const n = player.prestige || 0;
+  const next = prestigeBonus(n + 1);
+  const can = (player.best_depth || player.depth) >= PRESTIGE_DEPTH;
+  const rows = [
+    BOLD + GOLD + "✦ 转生 ✦" + END + "   " + GREY + "当前第 " + n + " 世" + END, SEP,
+    "转生会重置等级/装备/层数，但保留：转生加成、图鉴、成就、宠物。",
+    GREEN + "下一世永久加成：攻击 +" + next.atk + "  生命 +" + next.hp + "  金币 +" + Math.round(next.gold * 100) + "%" + END,
+    SEP,
+    can ? GOLD + "你已到达第 " + PRESTIGE_DEPTH + " 层，可以转生。" + END
+        : GREY + "需要到达第 " + PRESTIGE_DEPTH + " 层才能转生（当前最深 " + (player.best_depth || player.depth) + "）。" + END,
+  ];
+  show(rows, GOLD);
+  const choices = can ? [{ key: "1", label: "转生（重置并变强）" }, { key: "0", label: "返回" }]
+                      : [{ key: "0", label: "返回" }];
+  const choice = await ask(choices);
+  if (choice === "1") return doPrestige(player, log);
+  return null;
+}
+
 async function victory(player, monster, log) {
   player.kills += 1;
-  player.gold += monster.gold;
-  add(log, GOLD + "你击败了 " + monster.name + "，拾到 " + monster.gold + " 枚金币。" + END);
+  // 转生加成：金币获取按转生次数提升
+  const goldGain = Math.floor(monster.gold * (1 + prestigeBonus(player.prestige || 0).gold));
+  player.gold += goldGain;
+  add(log, GOLD + "你击败了 " + monster.name + "，拾到 " + goldGain + " 枚金币。" + END);
   pause(0.6);
 
   if (monster.boss) {
@@ -1048,6 +1197,8 @@ async function victory(player, monster, log) {
       pause(0.7);
     }
   }
+  // 图鉴：把这一场捡进背包的装备记下来（背包最后几件就是刚掉的）
+  for (const item of player.bag.slice(-3)) recordSeen(player, null, item);
   await gainXp(player, monster.xp, log);
   checkAchievements(player, log);
 }
@@ -1073,24 +1224,45 @@ function playerStrike(player, monster, log, heavy) {
   }
   let damage;
   let crit = false;
+  const elem = elementMult(player.element, monster.element);   // 元素克制倍率
+  const elemTag = elem > 1 ? GREEN + "克制！" + END + " " : elem < 1 ? GREY + "被抗… " + END : "";
   if (heavy) {
     if (Math.random() < 0.35) {
       add(log, GREY + "你蓄力劈下，却被闪开了。" + END);
       pause(0.5);
       return false;
     }
-    damage = damageOf(attackOf(player) * 2, pierceDefense(player, monster));
-    add(log, BOLD + "重击！" + END + " " + PURPLE + monster.name + END + " 受到 " +
+    damage = Math.max(1, Math.round(damageOf(attackOf(player) * 2, pierceDefense(player, monster)) * elem));
+    add(log, elemTag + BOLD + "重击！" + END + " " + PURPLE + monster.name + END + " 受到 " +
              GOLD + damage + END + " 点伤害。");
   } else {
     // 普通攻击按"暴击率"决定会不会打出双倍伤害（天赋和装备词条能把它堆起来）
     crit = Math.random() < critOf(player);
     const mark = crit ? GOLD + "暴击！" + END + " " : "";
-    damage = damageOf(attackOf(player) * (crit ? 2 : 1), pierceDefense(player, monster));
-    add(log, mark + "你击中 " + PURPLE + monster.name + END + "，造成 " + GOLD + damage + END + " 点伤害。");
+    damage = Math.max(1, Math.round(damageOf(attackOf(player) * (crit ? 2 : 1), pierceDefense(player, monster)) * elem));
+    add(log, elemTag + mark + "你击中 " + PURPLE + monster.name + END + "，造成 " + GOLD + damage + END + " 点伤害。");
   }
   dealDamage(player, monster, log, damage, crit);
+  gainEnergy(player, log, crit ? 2 : 1);    // 命中攒能量，暴击攒更多
   pause(0.45);
+  return monster.hp <= 0;
+}
+
+// ===== 连击能量条：命中攒能量，满了可放全屏大招（战斗临时字段，不存档）=====
+const ENERGY_MAX = 5;
+function gainEnergy(player, log, amount) {
+  player.energy = Math.min(ENERGY_MAX, (player.energy || 0) + amount);
+  if (player.energy >= ENERGY_MAX) add(log, GOLD + BOLD + "能量已满！" + END + GREY + "（点「大招」释放）" + END);
+}
+/** 大招：消耗全部能量，对怪造成 3 倍攻击的真实伤害（无视护甲），必中。 */
+function useUltimate(player, monster, log) {
+  player.energy = 0;
+  const damage = Math.max(1, Math.round(damageOf(attackOf(player) * 3, 0) * elementMult(player.element, monster.element)));
+  add(log, RED + BOLD + "★ 全屏大招！" + END + " 能量倾泻而出，" + PURPLE + monster.name + END +
+           " 硬吃 " + GOLD + damage + END + " 点伤害！");
+  flash("gold");
+  dealDamage(player, monster, log, damage, true);
+  pause(0.6);
   return monster.hp <= 0;
 }
 
@@ -1192,6 +1364,26 @@ function skillChoices(player, cooldowns) {
  * 出手前先按"闪避"判定，闪开了就一点伤害都不吃。
  */
 function monsterStrike(player, monster, log, round) {
+  // 多阶段首领：血掉到 2/3 进第 2 阶段（狂暴加攻），掉到 1/3 进第 3 阶段（更凶+每回合回血）
+  if (monster.boss && monster.phase) {
+    const ratio = monster.hp / monster.max_hp;
+    if (monster.phase === 1 && ratio <= 0.66) {
+      monster.phase = 2;
+      monster.atk = Math.floor(monster.base_atk * 1.4);
+      add(log, RED + BOLD + monster.name + " 进入第 2 阶段——双目赤红，攻势暴涨！" + END);
+      flash("red");
+    } else if (monster.phase === 2 && ratio <= 0.33) {
+      monster.phase = 3;
+      monster.atk = Math.floor(monster.base_atk * 1.8);
+      add(log, RED + BOLD + monster.name + " 进入第 3 阶段——濒死狂化，伤口开始自愈！" + END);
+      flash("red");
+    }
+    // 第 3 阶段每回合自愈 5%
+    if (monster.phase === 3 && monster.hp > 0) {
+      const healed = Math.min(monster.max_hp - monster.hp, Math.floor(monster.max_hp * 0.05));
+      if (healed > 0) { monster.hp += healed; add(log, RED + monster.name + " 的血肉蠕动愈合，回复 " + healed + " 点。" + END); }
+    }
+  }
   // 镜像魔：每回合把自己的攻击抬到跟你当前攻击一样高（至少不低于原值），
   // 你越强它越凶，逼你速战速决、别靠堆攻击硬磨。
   if (monster.mirror) {
@@ -1381,11 +1573,15 @@ async function fightCore(player, monster, log) {
   add(log, PURPLE + monster.name + " 挡住了去路！" + END);
   pause(0.6);
   wearGear(player, log);         // 真打起来了，武器和护甲各磨掉一点
+  recordSeen(player, monster);   // 图鉴：这只怪见过了
+  player.energy = 0;             // 每场战斗能量从零攒
   const cooldowns = {};          // 主动技能的冷却，只在这一场里算
   let round = 0;                 // 打到第几回合（首领每 3 回合放绝招）
   while (player.hp > 0) {
     renderCombat(player, monster, log);
-    const choice = await ask(CHOICES_COMBAT.concat(skillChoices(player, cooldowns)));
+    // 能量满了才摆出「大招」按钮
+    const ultChoice = (player.energy || 0) >= ENERGY_MAX ? [{ key: "U", label: "★大招" }] : [];
+    const choice = await ask(CHOICES_COMBAT.concat(skillChoices(player, cooldowns)).concat(ultChoice));
     if (choice === "3") {
       await openBag(player, log);
       add(log, GREY + "你翻背包的工夫，怪物又逼近了一步。" + END);
@@ -1396,6 +1592,8 @@ async function fightCore(player, monster, log) {
         return;
       }
       add(log, RED + "逃跑失败！" + END);
+    } else if (choice === "U") {
+      if (useUltimate(player, monster, log)) { await victory(player, monster, log); return; }
     } else if (choice === "1") {
       if (playerStrike(player, monster, log, false)) { await victory(player, monster, log); return; }
     } else if (choice === "2") {
@@ -1412,6 +1610,9 @@ async function fightCore(player, monster, log) {
         pause(0.6);
         return;
       }
+      // 宠物先帮你一下（攻击型可能直接补刀打死怪）
+      petAct(player, monster, log);
+      if (monster.hp <= 0) { await victory(player, monster, log); return; }
       monsterStrike(player, monster, log, round);
       // 自爆的怪会把自己炸死，那也算你打赢了
       if (monster.hp <= 0) { await victory(player, monster, log); return; }
@@ -1761,22 +1962,63 @@ async function advance(player, log) {
     await deepAltar(player, log);
     return;
   }
+  // 没宠物时，小概率撞见受伤的小动物，可以收为宠物
+  if (!player.pet && Math.random() < PET_ODDS) {
+    await rescuePet(player, log);
+    return;
+  }
+  // 分支路线：左路险中求富（多战斗/精英/宝箱），右路稳妥（多泉水/商店/空房）
+  const route = await chooseRoute(player, log);
   const roll = Math.random();
-  if (roll < 0.44) {
-    // 非首领层有小概率撞进精英房：怪更强，但必掉紫装 + 金币雨
-    await fight(player, Math.random() < ELITE_ODDS ? spawnElite(player.depth) : spawn(player.depth), log);
+  if (route === "left") {
+    if (roll < 0.55) await fight(player, Math.random() < ELITE_ODDS + 0.08 ? spawnElite(player.depth) : spawn(player.depth), log);
+    else if (roll < 0.75) await chest(player, log);
+    else if (roll < 0.85) await mysteryBox(player, log);
+    else if (roll < 0.93) await trap(player, log);
+    else await blacksmith(player, log);
+  } else {
+    if (roll < 0.30) await fight(player, spawn(player.depth), log);
+    else if (roll < 0.50) await fountain(player, log);
+    else if (roll < 0.68) await shop(player, log);
+    else if (roll < 0.80) await blacksmith(player, log);
+    else if (roll < 0.90) await chest(player, log);
+    else { add(log, GREY + "这一层空荡荡的，只有滴水声。" + END); pause(0.5); }
   }
-  else if (roll < 0.56) await chest(player, log);
-  else if (roll < 0.64) await fountain(player, log);
-  else if (roll < 0.72) await shop(player, log);
-  else if (roll < 0.80) await blacksmith(player, log);
-  else if (roll < 0.87) await mysteryBox(player, log);
-  else if (roll < 0.93) await trap(player, log);
-  else if (roll < 0.97) await portal(player, log);
-  else {
-    add(log, GREY + "这一层空荡荡的，只有滴水声。" + END);
-    pause(0.5);
+}
+
+// ===== 分支路线：每层岔路二选一 =====
+async function chooseRoute(player, log) {
+  show([
+    BOLD + "岔路口" + END + "   " + GREY + "第 " + player.depth + " 层" + END, SEP,
+    RED + "左路" + END + "  怪多宝多，险中求富",
+    CYAN + "右路" + END + "  安全稳妥，泉水商店多",
+  ], CYAN);
+  return (await ask([{ key: "L", label: "走左路（险）" }, { key: "R", label: "走右路（稳）" }])) === "L" ? "left" : "right";
+}
+
+// ===== 宠物救援：撞见受伤的小动物，收为同伴 =====
+const PET_ODDS = 0.10;
+async function rescuePet(player, log) {
+  const kindKey = pickOne(Object.keys(PET_KINDS));
+  const kind = PET_KINDS[kindKey];
+  add(log, GREEN + "石缝里传来微弱的呜咽——一只受伤的" + kind.name + "蜷在那儿。" + END);
+  show([
+    BOLD + GREEN + "※ 受伤的小动物" + END, SEP,
+    kind.color + kind.name + END + "  " + GREY + kind.text + END,
+    "救下它，它会跟着你一起冒险。",
+  ], GREEN);
+  const choice = await ask([
+    { key: "1", label: "救下它（收为宠物）" },
+    { key: "2", label: "悄悄离开" },
+  ]);
+  if (choice === "1") {
+    player.pet = { kind: kindKey, level: 1 };
+    add(log, GREEN + BOLD + kind.name + " 蹭了蹭你的手，成了你的同伴！" + END);
+    flash("white");
+  } else {
+    add(log, GREY + "你放轻脚步走开了，呜咽声渐渐远了。" + END);
   }
+  pause(0.6);
 }
 
 
@@ -1799,9 +2041,14 @@ async function loadFromCloud(slot) {
   const res = await api("/api/load?slot=" + slot);
   if (!res.data || !res.data.player) return null;
   const player = Object.assign(newPlayer(), res.data.player);
-  // 老存档没有这两个新字段，就地补默认，不会坏档
+  // 老存档没有这些新字段，就地补默认，不会坏档
   if (!Array.isArray(player.achievements)) player.achievements = [];
   if (typeof player.best_depth !== "number") player.best_depth = player.depth || 1;
+  if (!Array.isArray(player.seen_monsters)) player.seen_monsters = [];
+  if (!Array.isArray(player.seen_items)) player.seen_items = [];
+  if (typeof player.prestige !== "number") player.prestige = 0;
+  if (player.pet === undefined) player.pet = null;
+  if (player.element === undefined) player.element = null;
   return [player, (res.data.log || []).map(String)];
 }
 
@@ -1888,6 +2135,18 @@ async function chooseClass() {
 
   const choices = PLAYABLE.map((key, i) => ({ key: String(i + 1), label: (i + 1) + " " + CLASSES[key].name }));
   return PLAYABLE[Number(await ask(choices)) - 1];
+}
+
+/** 开局选元素亲和：火克雷、雷克冰、冰克火。打克制 ×1.5，被克 ×0.7。 */
+async function chooseElement() {
+  const rows = [BOLD + "选择元素亲和" + END + "   " + GREY + "克制怪物元素时伤害 ×1.5" + END, SEP];
+  ELEMENT_KEYS.forEach((key, i) => {
+    const e = ELEMENTS[key];
+    rows.push("[" + (i + 1) + "] " + e.color + BOLD + e.name + END + "  " + GREY + "克制" + ELEMENTS[e.beats].name + END);
+  });
+  show(rows, CYAN);
+  const choices = ELEMENT_KEYS.map((key, i) => ({ key: String(i + 1), label: (i + 1) + " " + ELEMENTS[key].name }));
+  return ELEMENT_KEYS[Number(await ask(choices)) - 1];
 }
 
 function newGame(cls) {
@@ -1978,14 +2237,17 @@ async function play() {
   while (true) {
     const cls = await chooseClass();
     let [player, log] = newGame(cls);
+    player.element = await chooseElement();
     if (Math.random() < EGG_ODDS) await floorOneEgg(player, log);
     while (player.hp > 0) {
       renderAdventure(player, log);
       // 「技能」按钮上带着没花掉的技能点，一眼就知道还有东西没点。
       // 树点满了就别再挂数字，否则按钮一直亮着、进去却没东西可点。
       const canLearn = player.points > 0 && player.skills.length < SKILL_TIERS.length;
-      const choices = CHOICES_ADVENTURE.map((one) =>
+      let choices = CHOICES_ADVENTURE.map((one) =>
         one.key === "5" && canLearn ? { key: "5", label: "技能 " + player.points } : one);
+      // 到第 20 层后挂出「转生」按钮
+      if ((player.best_depth || player.depth) >= PRESTIGE_DEPTH) choices = choices.concat([{ key: "P", label: "✦转生" }]);
       const choice = await ask(choices);
 
       if (choice === "1") {
@@ -1996,6 +2258,11 @@ async function play() {
         await openSkills(player, log);
       } else if (choice === "A") {
         await openAchievements(player, log);
+      } else if (choice === "C") {
+        await openCodex(player, log);
+      } else if (choice === "P") {
+        const reborn = await openPrestige(player, log);
+        if (reborn) { player = reborn; log = []; add(log, GOLD + "你睁开眼，又是一世新的地牢。" + END); }
       } else if (choice === "3") {
         await rest(player, log);
       } else if (choice === "S") {
