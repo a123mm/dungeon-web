@@ -69,8 +69,9 @@ GitHub 仓库 `a123mm/dungeon-web` → Cloudflare Pages `dungeon-web.pages.dev` 
   - **存档槽增强 + 自动存档**：slotSummaries 显示职业名和「第N世」；play() 里 `lastSaveSlot` 记住手动存/读的槽，之后每下一层 `advance` 完自动 saveToCloud。
   - **手机端美化**：index.html 加 `body::before` 漂浮光尘动画 + `button:active` 按压缩放；flash() 里 `navigator.vibrate` 震动反馈（纯触觉，不发声）。
   - **种子系统（2026-12-21 追加）**：每局都由种子驱动——普通局 `randomSeed()` 随机 6 位种子（SEED_CHARS 去掉 I/O/0/1），每日挑战用日期当种子；play() 里用 `mulberry32(seedFromKey(seed))` 临时接管 Math.random（finally 还原），`player.seed` 显示在冒险/结局界面（不进存档）。开局选「种子模式」(key G) → `askSeedInput()`（浏览器 prompt；测试环境无 prompt 就随机）→ 回到职业选择，输入种子可重玩同一条走势。APK 的 MainActivity 加了 WebChromeClient.onJsPrompt（WebView 默认不弹 prompt，用 AlertDialog+EditText），否则 APP 里种子模式只能随机。
-  - **版本号 v2.0**：`game.js` 的 `GAME_VERSION = "2.0"`（职业选择界面底部显示）、index.html 登录页标题「地牢 v2.0」、manifest.json `"version": "2.0"`、APK `--version-code 2 --version-name 2.0`（build.sh）。以后每次大更新记得前后三处一起升。
-  - 测试：verify.mjs 39 条、verify-game.mjs 91 条全过；balance 20 局平均 8.9 层。备份 *.bak-v4-20261221、game.js.bak-seed-20261221。
+  - **2026-12-21 v2.1 内容包**：新事件「赌徒的骰子」`gambler()`（押 20+depth*5 金，五五开翻倍或归零；接入 advance 左/右路线，balance pick 有「不赌」分支）；宠物升级 `petGainKill()`（victory 里调用，每 5 杀升 1 级最高 5 级，伤害/回血按等级涨，companionRow 显示 Lv）；新怪「史莱姆王」（split+regen，怪物池 20 只）。
+  - **版本号 v2.1**：`game.js` 的 `GAME_VERSION = "2.1"`（职业选择界面底部显示）、index.html 登录页标题「地牢 v2.0」、manifest.json `"version": "2.0"`、APK `--version-code 2 --version-name 2.0`（build.sh）。以后每次大更新记得前后三处一起升。
+  - 测试：verify.mjs 39 条、verify-game.mjs 95 条全过；balance 12 局平均 12 层。备份 *.bak-v4-20261221、game.js.bak-seed-20261221、game.js.bak-v21-20261221。
 
 ## 代码地图（想改哪里看哪）
 
