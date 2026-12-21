@@ -18,7 +18,7 @@ const RED = "\u001b[91m", GREEN = "\u001b[92m", GOLD = "\u001b[93m", BLUE = "\u0
 const PURPLE = "\u001b[95m", CYAN = "\u001b[96m", GREY = "\u001b[90m";
 const WHITE = "\u001b[97m";   // 亮白，给「普通」品质的装备用
 
-const GAME_VERSION = "2.0";   // 版本号（和 APK 的 versionName 一致）
+const GAME_VERSION = "2.1";   // 版本号（和 APK 的 versionName 一致）
 const BAG_LIMIT = 12;      // 背包上限
 const SAVE_SLOTS = 3;      // 存档槽位数
 const SEP = {};            // 行列表里放一个 SEP，就画一条横线
@@ -127,6 +127,7 @@ const MONSTERS = [
   { name: "诅咒术士", hp: 46, atk: 13, reward: 32, curse: true, seeker: true },
   { name: "幽灵王",   hp: 52, atk: 13, reward: 34, pierce: true, reborn: true },
   { name: "盗宝贼",   hp: 36, atk: 10, reward: 28, thief: true, dodge: 0.2 },
+  { name: "史莱姆王", hp: 60, atk: 12, reward: 38, split: true, regen: 0.08 },
 ];
 
 // ===== 稀有度（装备的颜色）=====
@@ -452,13 +453,25 @@ function petAct(player, monster, log) {
   const kind = PET_KINDS[pet.kind];
   if (!kind) return;
   if (kind.heal) {
-    const gained = heal(player, Math.max(1, Math.floor(player.max_hp * kind.heal)));
+    const lvMul = 1 + 0.25 * ((pet.level || 1) - 1);        // 每升 1 级回血 +25%
+    const gained = heal(player, Math.max(1, Math.floor(player.max_hp * kind.heal * lvMul)));
     if (gained > 0) add(log, CYAN + kind.name + " 绕着你飞了一圈，恢复 " + gained + " 点生命。" + END);
   } else if (kind.mult && monster && monster.hp > 0) {
     const damage = Math.max(1, Math.round(damageOf(attackOf(player) * kind.mult * (pet.level || 1) * 0.6, pierceDefense(player, monster))));
     monster.hp -= damage;
     floatDamage("-" + damage, false);
     add(log, kind.color + kind.name + " 扑上去咬了一口，造成 " + damage + " 点伤害。" + END);
+  }
+}
+
+/** 宠物成长：每击败 5 只怪升 1 级（最高 5 级），伤害/回血跟着涨。 */
+function petGainKill(player, log) {
+  if (!player.pet) return;
+  player.pet.kills = (player.pet.kills || 0) + 1;
+  if (player.pet.kills % 5 === 0 && (player.pet.level || 1) < 5) {
+    player.pet.level = (player.pet.level || 1) + 1;
+    const k = PET_KINDS[player.pet.kind];
+    add(log, CYAN + BOLD + "宠物升级！" + END + " " + (k ? k.name : "宠物") + " 升到 " + player.pet.level + " 级。" + END);
   }
 }
 
@@ -877,7 +890,7 @@ function companionRow(player) {
   }
   if (player.pet && PET_KINDS[player.pet.kind]) {
     const k = PET_KINDS[player.pet.kind];
-    parts.push(k.color + "宠物 " + k.name + END);
+    parts.push(k.color + "宠物 " + k.name + " Lv." + (player.pet.level || 1) + END);
   }
   if (player.prestige > 0) parts.push(GOLD + "第 " + player.prestige + " 世" + END);
   return parts.length ? parts.join("   ") : GREY + "尚无宠物 / 元素" + END;
@@ -1211,6 +1224,7 @@ async function openPrestige(player, log) {
 
 async function victory(player, monster, log) {
   player.kills += 1;
+  petGainKill(player, log);        // 宠物成长：每 5 杀升 1 级
   // 转生加成：金币获取按转生次数提升
   const goldGain = Math.floor(monster.gold * (1 + prestigeBonus(player.prestige || 0).gold));
   player.gold += goldGain;
@@ -1833,6 +1847,33 @@ async function mysteryBox(player, log) {
   pause(0.7);
 }
 
+// ===== 赌徒的骰子：押金币赌大小，五五开翻倍或归零 =====
+async function gambler(player, log) {
+  const stake = 20 + player.depth * 5;
+  show([
+    BOLD + GOLD + "※ 赌徒的骰子" + END, SEP,
+    "一个蒙面赌徒摇着骰盅：“押大押小？赢了翻倍，输了归我。”",
+    GREY + "押 " + stake + " 金 → 赢了拿回 " + (stake * 2) + " 金；输了本金归他" + END,
+    "你有 " + GOLD + player.gold + END + " 金币",
+  ], GOLD);
+  const choice = await ask([
+    { key: "1", label: "押 " + stake + " 金" },
+    { key: "2", label: "不赌" },
+  ]);
+  if (choice === "2") { add(log, GREY + "你摆摆手走开了，赌徒耸耸肩。" + END); pause(0.5); return; }
+  if (player.gold < stake) { add(log, GREY + "你掏不出赌注，赌徒嗤笑着走了。" + END); pause(0.5); return; }
+  player.gold -= stake;
+  pause(0.6);
+  if (Math.random() < 0.5) {
+    player.gold += stake * 2;
+    add(log, GOLD + "骰子停下——你赢了！赌徒不情愿地丢给你 " + (stake * 2) + " 枚金币。" + END);
+    flash("gold");
+  } else {
+    add(log, RED + "骰子停下——你输了。" + stake + " 枚金币进了赌徒的口袋。" + END);
+  }
+  pause(0.6);
+}
+
 async function fountain(player, log) {
   add(log, CYAN + "一眼泉水泛着微光……" + END);
   pause(0.6);
@@ -2136,16 +2177,18 @@ async function advance(player, log) {
   const roll = Math.random();
   if (route === "left") {
     if (roll < 0.55) await fight(player, Math.random() < ELITE_ODDS + 0.08 ? spawnElite(player.depth) : spawn(player.depth), log);
-    else if (roll < 0.75) await chest(player, log);
-    else if (roll < 0.85) await mysteryBox(player, log);
-    else if (roll < 0.93) await trap(player, log);
+    else if (roll < 0.70) await chest(player, log);
+    else if (roll < 0.80) await mysteryBox(player, log);
+    else if (roll < 0.88) await gambler(player, log);
+    else if (roll < 0.94) await trap(player, log);
     else await blacksmith(player, log);
   } else {
     if (roll < 0.30) await fight(player, spawn(player.depth), log);
-    else if (roll < 0.50) await fountain(player, log);
-    else if (roll < 0.68) await shop(player, log);
-    else if (roll < 0.80) await blacksmith(player, log);
-    else if (roll < 0.90) await chest(player, log);
+    else if (roll < 0.46) await fountain(player, log);
+    else if (roll < 0.62) await shop(player, log);
+    else if (roll < 0.72) await blacksmith(player, log);
+    else if (roll < 0.82) await chest(player, log);
+    else if (roll < 0.90) await gambler(player, log);
     else { add(log, GREY + "这一层空荡荡的，只有滴水声。" + END); pause(0.5); }
   }
 }
