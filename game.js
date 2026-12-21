@@ -18,6 +18,7 @@ const RED = "\u001b[91m", GREEN = "\u001b[92m", GOLD = "\u001b[93m", BLUE = "\u0
 const PURPLE = "\u001b[95m", CYAN = "\u001b[96m", GREY = "\u001b[90m";
 const WHITE = "\u001b[97m";   // 亮白，给「普通」品质的装备用
 
+const GAME_VERSION = "2.0";   // 版本号（和 APK 的 versionName 一致）
 const BAG_LIMIT = 12;      // 背包上限
 const SAVE_SLOTS = 3;      // 存档槽位数
 const SEP = {};            // 行列表里放一个 SEP，就画一条横线
@@ -2376,6 +2377,7 @@ async function chooseClass() {
   rows.push(GOLD + "[每日挑战]" + END + "  " + GREY + "每天固定种子，全服同一张图比谁爬得深（" + dailyKey() + "）" + END);
   rows.push(GOLD + "[种子模式]" + END + "  " + GREY + "输入一个种子重玩同一条走势（留空 = 随机生成）" + END);
   if (PENDING_SEED) rows.push(GREEN + "      已输入种子：" + BOLD + PENDING_SEED + END + GREEN + "，选个职业开始！" + END);
+  rows.push(SEP, GREY + "地牢 v" + GAME_VERSION + END);
   show(rows, CYAN);
 
   while (true) {
