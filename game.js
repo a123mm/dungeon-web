@@ -895,7 +895,8 @@ function setRow(player) {
 function renderAdventure(player, log) {
   const info = classOf(player);
   const rows = [BOLD + (player.daily ? "每日挑战" : "地牢冒险") + END + "   " + info.color + info.name + END + "   " +
-                GREY + "第 " + player.depth + " 层" + END, SEP];
+                GREY + "第 " + player.depth + " 层" + END +
+                (player.seed ? "   " + GREY + "种子 " + player.seed + END : ""), SEP];
   rows.push(...statusRows(player));
   rows.push(SEP);
   rows.push(...log.slice(-7).map((line) => GREY + "·" + END + " " + line));
@@ -2258,6 +2259,7 @@ async function ending(player) {
     BOLD + RED + "你倒下了" + END, SEP,
     info.color + info.name + END + "  倒在 第 " + player.depth + " 层",
     "等级 " + player.level + "   击杀 " + player.kills + "   金币 " + GOLD + player.gold + END,
+    (player.seed ? GREY + "种子 " + player.seed + "（开局选「种子模式」输入它可重玩）" + END : ""),
     "",
     GREY + "还能再战一局。" + END,
   ], RED);
@@ -2270,6 +2272,7 @@ async function farewell(player) {
     BOLD + "你离开了地牢" + END, SEP,
     info.color + info.name + END + "  最深到过 第 " + player.depth + " 层",
     "等级 " + player.level + "   击杀 " + player.kills + "   金币 " + GOLD + player.gold + END,
+    (player.seed ? GREY + "种子 " + player.seed + "（开局选「种子模式」输入它可重玩）" + END : ""),
     "",
     GREY + "存档还在云上，随时回来。" + END,
   ], GOLD);
@@ -2300,6 +2303,26 @@ function mulberry32(seed) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+// ===== 种子系统 =====
+// 每一局都有一个种子：普通局随机生成一个 6 位种子（或在「种子模式」里由玩家输入），
+// 每日挑战则用日期当种子。种子通过 mulberry32 接管 Math.random，决定整局的"走势"
+// （刷什么怪、掉什么装备、触发什么事件）。同一个种子 + 同样的选择 = 同一条路。
+const SEED_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   // 去掉 I/O/0/1 免得看错
+let PENDING_SEED = null;   // 「种子模式」里玩家输入的种子，下一局开局时用
+
+function randomSeed() {
+  let s = "";
+  for (let i = 0; i < 6; i++) s += SEED_CHARS[Math.floor(Math.random() * SEED_CHARS.length)];
+  return s;
+}
+
+/** 让玩家输入种子；没有输入框的环境（本机测试）就直接随机给一个。 */
+function askSeedInput() {
+  if (typeof prompt !== "function") return randomSeed();
+  const input = String(prompt("输入种子（字母数字，留空 = 随机生成）：") || "").trim().toUpperCase().slice(0, 12);
+  return input || randomSeed();
 }
 
 /** 每日挑战结束后，把成绩传上云（服务器只留最高层数）。 */
@@ -2351,13 +2374,24 @@ async function chooseClass() {
   });
   rows.push(SEP, GREY + "每个职业升级涨的东西不一样，天赋池里还各有两个专属天赋。" + END);
   rows.push(GOLD + "[每日挑战]" + END + "  " + GREY + "每天固定种子，全服同一张图比谁爬得深（" + dailyKey() + "）" + END);
+  rows.push(GOLD + "[种子模式]" + END + "  " + GREY + "输入一个种子重玩同一条走势（留空 = 随机生成）" + END);
+  if (PENDING_SEED) rows.push(GREEN + "      已输入种子：" + BOLD + PENDING_SEED + END + GREEN + "，选个职业开始！" + END);
   show(rows, CYAN);
 
-  const choices = PLAYABLE.map((key, i) => ({ key: String(i + 1), label: (i + 1) + " " + CLASSES[key].name }));
-  choices.push({ key: "D", label: "每日挑战" });
-  const answer = await ask(choices);
-  if (answer === "D") return "daily";
-  return PLAYABLE[Number(answer) - 1];
+  while (true) {
+    const choices = PLAYABLE.map((key, i) => ({ key: String(i + 1), label: (i + 1) + " " + CLASSES[key].name }));
+    choices.push({ key: "D", label: "每日挑战" });
+    choices.push({ key: "G", label: "种子模式" });
+    const answer = await ask(choices);
+    if (answer === "D") { PENDING_SEED = null; return "daily"; }
+    if (answer === "G") {
+      PENDING_SEED = askSeedInput();
+      // 选完种子后重画职业界面（带着"已输入种子"提示）再让选职业
+      show(rows.concat([GREEN + "      已输入种子：" + BOLD + PENDING_SEED + END + GREEN + "，选个职业开始！" + END]), CYAN);
+      continue;
+    }
+    return PLAYABLE[Number(answer) - 1];
+  }
 }
 
 /** 开局选元素亲和：火克雷、雷克冰、冰克火。打克制 ×1.5，被克 ×0.7。 */
@@ -2464,14 +2498,21 @@ async function play() {
     const daily = cls === "daily";
     const origRandom = Math.random;
     const dayKey = dailyKey();
+    // 种子系统：每一局都由一个种子驱动——每日挑战用日期，普通局用随机种子或玩家输入的种子
+    let seed;
     if (daily) {
-      // 每日挑战：用日期做种子，同一天所有人摇出同一串随机数（全服同一张图）
-      Math.random = mulberry32(seedFromKey(dayKey));
+      seed = dayKey;                                 // 同一天所有人摇出同一串随机数（全服同一张图）
+      Math.random = mulberry32(seedFromKey(seed));
       cls = PLAYABLE[Math.floor(Math.random() * PLAYABLE.length)];
+    } else {
+      seed = PENDING_SEED || randomSeed();
+      PENDING_SEED = null;
+      Math.random = mulberry32(seedFromKey(seed));
     }
     try {
       let [player, log] = newGame(cls);
       CURRENT_PRESTIGE = 0;
+      player.seed = seed;                            // 屏幕显示用，不进存档
       if (daily) {
         player.daily = dayKey;                       // 只是屏幕标记，不进存档
         player.element = ELEMENT_KEYS[Math.floor(Math.random() * 3)];
@@ -2557,7 +2598,7 @@ async function play() {
       await ending(player);
       if (daily) { await submitDaily(dayKey, player, log); await openLeaderboard(dayKey); }
     } finally {
-      if (daily) Math.random = origRandom;   // 不管怎么退出，都把随机数还原
+      Math.random = origRandom;   // 不管怎么退出，都把随机数还原
     }
   }
 }
