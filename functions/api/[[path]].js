@@ -246,7 +246,88 @@ async function load(request, env) {
 
 
 // ============================================================================
-// 四、总入口
+// 四、每日挑战排行榜
+//   POST /api/daily/score                      → 交今天的成绩（每人每天只留最高层数）
+//   GET  /api/daily/leaderboard?day=YYYY-MM-DD → 看当天前 20 名
+// 成绩表是第一次用到时自动建的（CREATE TABLE IF NOT EXISTS），不用手动去后台跑 SQL。
+// ============================================================================
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+async function ensureDailyTable(env) {
+  await env.DB.prepare(
+    'CREATE TABLE IF NOT EXISTS daily_scores (' +
+    '  user_id INTEGER NOT NULL, ' +
+    '  day TEXT NOT NULL, ' +
+    '  best_depth INTEGER NOT NULL, ' +
+    '  level INTEGER, ' +
+    '  kills INTEGER, ' +
+    '  cls TEXT, ' +
+    '  updated_at TEXT NOT NULL DEFAULT (datetime(\'now\')), ' +
+    '  PRIMARY KEY (user_id, day) ' +
+    ')'
+  ).run();
+}
+
+// 交成绩：同一天同一个人只留最高层数
+async function dailyScore(request, env) {
+  const user = await currentUser(request, env.DB);
+  if (!user) return json({ error: '没有登录，或者登录过期了，请重新登录' }, 401);
+
+  const body = await readJson(request);
+  if (body === null) return json({ error: '请发送 JSON 格式的请求体' }, 400);
+
+  const day = String(body.day ?? '');
+  if (!DAY_RE.test(day)) return json({ error: 'day 要是 YYYY-MM-DD' }, 400);
+
+  const depth = Math.floor(Number(body.depth));
+  if (!Number.isFinite(depth) || depth < 1 || depth > 500) {
+    return json({ error: 'depth 不合法' }, 400);
+  }
+  const level = Math.max(1, Math.floor(Number(body.level) || 1));
+  const kills = Math.max(0, Math.floor(Number(body.kills) || 0));
+  const cls = String(body.cls ?? 'classic').slice(0, 20);
+
+  await ensureDailyTable(env);
+  const old = await env.DB.prepare(
+    'SELECT best_depth, level, kills, cls FROM daily_scores WHERE user_id = ? AND day = ?'
+  ).bind(user.id, day).first();
+
+  // 没破纪录就不动，省一次写
+  if (old && old.best_depth >= depth) {
+    return json({ ok: true, best: old.best_depth, improved: false });
+  }
+
+  await env.DB.prepare(
+    'INSERT INTO daily_scores (user_id, day, best_depth, level, kills, cls, updated_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?, datetime(\'now\')) ' +
+    'ON CONFLICT(user_id, day) DO UPDATE SET best_depth = excluded.best_depth, ' +
+    'level = excluded.level, kills = excluded.kills, cls = excluded.cls, updated_at = datetime(\'now\')'
+  ).bind(user.id, day, depth, level, kills, cls).run();
+
+  return json({ ok: true, best: depth, improved: true });
+}
+
+// 看榜：当天前 20 名（层数高的在前，同层先交的在前）
+async function dailyLeaderboard(request, env) {
+  const day = String(new URL(request.url).searchParams.get('day') ?? '');
+  if (!DAY_RE.test(day)) return json({ error: 'day 要是 YYYY-MM-DD' }, 400);
+
+  await ensureDailyTable(env);
+  const rows = await env.DB.prepare(
+    'SELECT d.best_depth, d.level, d.kills, d.cls, u.username ' +
+    'FROM daily_scores d JOIN users u ON u.id = d.user_id ' +
+    'WHERE d.day = ? ORDER BY d.best_depth DESC, d.updated_at ASC LIMIT 20'
+  ).bind(day).all();
+
+  // D1 的 .all() 回来是 { results: [...] }；兼容只返回数组的替身（本机测试用）
+  const scores = Array.isArray(rows) ? rows : (rows && rows.results) || [];
+  return json({ ok: true, day: day, scores: scores });
+}
+
+
+// ============================================================================
+// 五、总入口
 // Cloudflare 每收到一个 /api/... 的请求都会调用这个函数。
 // 网页文件（index.html）由 Pages 自己发出去，不会进这里。
 // ============================================================================
@@ -263,6 +344,8 @@ export async function onRequest({ request, env }) {
   if (route === 'POST /api/login')    return login(request, env);
   if (route === 'POST /api/save')     return save(request, env);
   if (route === 'GET /api/load')      return load(request, env);
+  if (route === 'POST /api/daily/score')       return dailyScore(request, env);
+  if (route === 'GET /api/daily/leaderboard')  return dailyLeaderboard(request, env);
 
   return json({ error: '没有这个接口：' + route }, 404);
 }
