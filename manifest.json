@@ -2,7 +2,7 @@
   "name": "地牢冒险",
   "short_name": "地牢",
   "description": "文字冒险地牢游戏：职业、技能树、套装、宠物、转生",
-  "version": "2.0",
+  "version": "2.1",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
