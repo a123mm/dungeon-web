@@ -68,7 +68,8 @@ GitHub 仓库 `a123mm/dungeon-web` → Cloudflare Pages `dungeon-web.pages.dev` 
   - **二周目（转生后）**：`CURRENT_PRESTIGE` 全局（开局/读档/转生时更新）；spawn 里 prestige≥1 有 22% 抽 `PRESTIGE_MONSTERS`（深渊魔裔/混沌骑士）；第 10/20… 层首领换成「隐藏首领·深渊君主」（血×1.3 攻×1.2，必掉传说 `monster.hidden`）。
   - **存档槽增强 + 自动存档**：slotSummaries 显示职业名和「第N世」；play() 里 `lastSaveSlot` 记住手动存/读的槽，之后每下一层 `advance` 完自动 saveToCloud。
   - **手机端美化**：index.html 加 `body::before` 漂浮光尘动画 + `button:active` 按压缩放；flash() 里 `navigator.vibrate` 震动反馈（纯触觉，不发声）。
-  - 测试：verify.mjs 39 条、verify-game.mjs 88 条全过；balance 20 局平均 8.9 层。备份 *.bak-v4-20261221。
+  - **种子系统（2026-12-21 追加）**：每局都由种子驱动——普通局 `randomSeed()` 随机 6 位种子（SEED_CHARS 去掉 I/O/0/1），每日挑战用日期当种子；play() 里用 `mulberry32(seedFromKey(seed))` 临时接管 Math.random（finally 还原），`player.seed` 显示在冒险/结局界面（不进存档）。开局选「种子模式」(key G) → `askSeedInput()`（浏览器 prompt；测试环境无 prompt 就随机）→ 回到职业选择，输入种子可重玩同一条走势。APK 的 MainActivity 加了 WebChromeClient.onJsPrompt（WebView 默认不弹 prompt，用 AlertDialog+EditText），否则 APP 里种子模式只能随机。
+  - 测试：verify.mjs 39 条、verify-game.mjs 91 条全过；balance 20 局平均 8.9 层。备份 *.bak-v4-20261221、game.js.bak-seed-20261221。
 
 ## 代码地图（想改哪里看哪）
 
