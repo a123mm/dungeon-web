@@ -8,7 +8,7 @@ GitHub 仓库 `a123mm/dungeon-web` → Cloudflare Pages `dungeon-web.pages.dev` 
 
 - `index.html` — 页面骨架，两屏：登录/注册屏 + 游戏屏。所有 CSS 也在这：颜色类（span.red/gold/purple…）、血条 `.bar`、边框 `.frame`、打击感特效层 `#fx` 和闪屏/飘字动画、装备发光 `.gear`。
 - `game.js` — 游戏全部规则：职业、技能树、怪物池、装备/词缀/耐久、天赋三选一、战斗、商店、背包、云端存档调用。页面加载它。
-- `functions/api/[[path]].js` — 后端 4 个接口 register / login / save / load，PBKDF2 存密码，令牌隔离（用户之间看不到别人的档）。
+- `functions/api/[[path]].js` — 后端 6 个接口 register / login / save / load / daily/score / daily/leaderboard，PBKDF2 存密码，令牌隔离（用户之间看不到别人的档）。daily_scores 表首次用到时自动 CREATE TABLE IF NOT EXISTS。
 - `dungeon-cf/schema.sql` — 建表 SQL（users、saves）。
 - `verify.mjs` / `verify-game.mjs` / `balance.mjs` — 本机测试脚本，写在 `.gitignore` 里、不上传。
 
@@ -23,21 +23,52 @@ GitHub 仓库 `a123mm/dungeon-web` → Cloudflare Pages `dungeon-web.pages.dev` 
 
 ## 已经做好的功能
 
-- **职业三选一**（开局）：战士（高血高防，开局带铁剑+皮甲）、刺客（高暴击高闪避，带精灵匕首）、法师（高攻低血，带橡木法杖）。职业决定开局底子、每级涨什么（战士涨血防、法师涨攻击）、以及专属天赋池（每个职业 2 个，别人抽不到）。
+- **职业五选一**（开局）：战士（高血高防，开局带铁剑+皮甲）、刺客（高暴击高闪避，带精灵匕首）、法师（高攻低血，带橡木法杖）、游侠（远程连射·高机动，带橡木长弓）、死灵法师（召唤骷髅·吸血，带骨杖+骷髅仆从）。职业决定开局底子、每级涨什么（战士涨血防、法师涨攻击）、以及专属天赋池（每个职业 2 个，别人抽不到）。
   - 老存档没有 `cls` 字段 → 当成「冒险者」，底子成长和改版前一模一样，不会把老档弄坏。
-- **技能树**（`SKILL_TIERS`）：三层，每层两个技能二选一（点亮一个，另一个这一局放弃），必须逐层往下点。每升 1 级给 1 点技能点，所以大约 3 级走完。
-  - 主动技能（强力打击/二连击/斩杀）有冷却回合数，战斗时变成额外按钮（前缀 ★）；**冷却没好就不摆出来**——摆出来点了要白等一回合，也会让测试脚本卡住。
-  - 被动技能（坚韧/吸血光环/战意）点亮那一刻改属性，之后靠存档里的数值生效，不在读档时重算。
+- **技能树**（`SKILL_TIERS`）：七层（第 7 层是终极层：时之停滞/生命洪流/元素爆发），每层三个技能三选一（点亮一个，另外两个这一局放弃），必须逐层往下点。每升 1 级给 1 点技能点，所以大约 7 级走完。
+  - 主动技能（强力打击/二连击/斩杀/碎甲重击/突刺/雷霆一击/狂风斩/灭杀）有冷却回合数，战斗时变成额外按钮（前缀 ★）；**冷却没好就不摆出来**——摆出来点了要白等一回合，也会让测试脚本卡住。
+  - 被动技能（坚韧/吸血光环/战意/不屈意志/鹰眼/生命汲取/铁壁/狂暴/不朽/嗜血）点亮那一刻改属性，之后靠存档里的数值生效，不在读档时重算。
   - 和「升级天赋三选一」的分工：**天赋 = 随机抽、白送的被动；技能 = 自己挑、花点数的（含主动）**。两套并存，别合并。
-- 怪物池 11 种，有特长：毒蜘蛛闪避、幽灵无视防御、苦力怕残血自爆、女巫回血、僵尸血厚。
+- 怪物池 13 种，有特长：毒蜘蛛闪避、幽灵无视防御、苦力怕残血自爆、女巫回血、僵尸血厚、石像鬼石肤高防、深渊法师法术锁定（闪不掉）、骸骨骑士骨刺反伤。
   - 池子是**跟着深度滑动的窗口**（`spawn()` 里的 `center`）：深处不会冒出洞穴鼠这种小怪。老写法"越深越杂"会让厚甲职业挨打只掉 1 点、靠休息无限磨。
 - 变异怪（名字带「狂暴的/变异的…」前缀，属性翻倍、掉好装备）。
 - 装备品质 普通/稀有/史诗/传说，同品质属性浮动，接近满值标【★极品】（彩虹字）。
-- 紫装以上随机词缀（攻击/防御/暴击率/吸血/闪避）。
+- 紫装以上随机词缀（攻击/防御/暴击率/吸血/闪避/破甲）。
+- 深层祭坛（第 8 层起 16% 概率）：卖血换攻击 / 献金回血，纯自愿。
 - 耐久度：武器和护甲每打一场各掉 1 点，0 就损毁。
 - 首领第 5/10 层掉紫装、第 15 层起掉金装。
 - 背包【丢弃】按钮、装备对比（+2攻击 / -1防御）。
 - 天赋三选一（升级时弹出）。
+- **2026-12-20 大更新（六块）**：
+  - **4 只新怪**（怪物池扩到 17 只）：分裂史莱姆（打死裂成两只小的，只裂一次）、宝藏哥布林（每回合 35% 逃跑，金币×3 必掉蓝装）、镜像魔（每回合把攻击抬到跟你一样高）、诅咒术士（打中挂 3 回合持续掉血，战后消散）。窗口步长从 `/2` 调成 `/1.5`，新怪才不至于 30 层才露面。
+  - **套装**：武器+护甲同系列激活（暗影/龙鳞/秘银三套），加成实时生效不写存档。`ITEM_SET`/`SETS`/`activeSet()`/`setBonus()`，状态栏 `setRow()` 显示。
+  - **铁匠铺**（`blacksmith()`，advance 8% 概率）：强化身上武器/护甲（花金币 +1 基础值，最多 5 次，记 `item.enhance`）；合成（`forgeMerge()`/`mergeItems()` 背包两件同部位 → 基础值取高+2、品质取高、词条去重≤3、耐久回满）。
+  - **精英房**（`spawnElite()`，非首领层 12%）：怪强化 1.6 倍血，必掉紫装 + 金币雨。
+  - **神秘宝箱**（`mysteryBox()`，advance 7%）：花金币赌运气，30% 极品装备 / 25% 金币 / 23% 药水 / 22% 陷阱。
+  - **成就**（`ACHIEVEMENTS`/`checkAchievements()`，主菜单「成就」按钮）：10 个称号，击杀/深度/金币/等级/套装/传说解锁，存 `achievements`+`best_depth`。
+  - 战斗重构：`fight()` 外壳处理分裂+诅咒消散，`fightCore()` 是原回合循环；`tickCurse()` 每回合结算诅咒。
+- **2026-12-20 Pro Max 更新（七系统 + PWA）**：
+  - **元素克制**：开局 `chooseElement()` 选火/冰/雷（火克雷→雷克冰→冰克火），怪随机带元素，`elementMult()` 克制×1.5 被克×0.7，接进 `playerStrike`。
+  - **宠物**：`PET_KINDS`（小狼/小精灵/幼龙），`rescuePet()` 10% 概率救援，`petAct()` 每回合帮砍/加血，存 `player.pet`。
+  - **Boss 多阶段**：spawn 给 boss `phase`/`base_atk`，`monsterStrike` 血掉 2/3 进阶段2（攻×1.4）、1/3 进阶段3（攻×1.8+每回合自愈5%）。
+  - **分支路线**：`chooseRoute()` 每层左路（险，多战斗/精英/宝箱）右路（稳，多泉水/商店）。
+  - **连击大招**：`gainEnergy()` 命中攒能量（暴击+2），满 5 点 `useUltimate()` 3倍真伤无视护甲，战斗按钮「★大招」，`renderCombat` 显示能量条。
+  - **图鉴**：`recordSeen()` 记怪/装备，`openCodex()` 界面，主菜单「图鉴」按钮，存 `seen_monsters`/`seen_items`。
+  - **转生**：到第 20 层主菜单挂「✦转生」，`openPrestige()`/`doPrestige()` 重置但保留加成/图鉴/成就/宠物，`prestigeBonus(n)` 每转攻+3血+20金币+10%，victory 金币按转生加成。
+  - **PWA 离线 APP 化**：`manifest.json`+`sw.js`+`icon-192/512.png`（PIL 本地生成），index.html 注册 sw。手机浏览器「添加到主屏幕」即成 APP，离线可玩；/api/ 不缓存。
+  - SAVE_FIELDS 再加 pet/prestige/seen_monsters/seen_items/element；loadFromCloud 补默认。测试 74 条全过，balance 20 局平均第 9 层最深 34。备份 *.bak-promax-20261220。
+
+- **2026-12-21 v4「全都要」更新**：
+  - **新职业**：游侠（GREEN，橡木长弓，锐眼/疾风天赋）、死灵法师（PURPLE，骨杖，开局自带 `pet: skeleton` 骷髅仆从，亡者学识/灵魂链接天赋）。PLAYABLE 现在 5 个；`TALENTS` 里 cls 专属 10 个（每职业 2 个）。
+  - **技能树第 7 层（终极层）**：时之停滞（timestop：1.5 倍+怪物下回合 stun）、生命洪流（lifespring：血+60 防+4）、元素爆发（elementburst：2.4 倍，`elemBoost` 再吃元素克制 ×1.5）。stun 在 `fightCore` 回合末判断 `monster.stunned` 跳过 monsterStrike。
+  - **新怪 2 只（怪物池 19 只）**：幽灵王（reborn：第一次被打死 `tryReborn()` 满血复活一次，攻×1.1）、盗宝贼（thief：打中你偷金币记 `monster.stolen`，打死后 victory 里加倍吐回）。怪物池新增 `reborn`/`thief` 字段。
+  - **附魔武器**：铁匠铺 [4] `enchantWeapon()`，花 `enchantPrice(w)` 金给武器设 `weapon.enchant`（fire/ice/lightning，存武器对象里随存档走）。`attackElement(player)` = 武器附魔优先，否则玩家元素；`playerStrike`/`useUltimate`/elementburst 都用它。itemRows 显示「附魔：X系」。
+  - **每日挑战 + 全服排行榜**：`dailyKey()`（本地日期 YYYY-MM-DD）+ `seedFromKey()` + `mulberry32()` 可复现随机；play() 里选「每日挑战」后把 Math.random 临时换成种子随机、职业/元素也按种子定，finally 还原；每日模式禁存档/读档/转生（公平）；结束时 `submitDaily()` 传成绩、`openLeaderboard()` 看榜；主菜单「排行」按钮（key R）。后端 POST /api/daily/score（每人每天只留最高层数）与 GET /api/daily/leaderboard?day=。
+  - **图鉴/成就扩展**：新成就 codex_half/codex_all（奖励攻+5）/gear_all（血上限+20）/reborn；`ACHIEVEMENTS` 条目可带 `reward(p)`+`rewardText`，`checkAchievements` 解锁时执行。
+  - **二周目（转生后）**：`CURRENT_PRESTIGE` 全局（开局/读档/转生时更新）；spawn 里 prestige≥1 有 22% 抽 `PRESTIGE_MONSTERS`（深渊魔裔/混沌骑士）；第 10/20… 层首领换成「隐藏首领·深渊君主」（血×1.3 攻×1.2，必掉传说 `monster.hidden`）。
+  - **存档槽增强 + 自动存档**：slotSummaries 显示职业名和「第N世」；play() 里 `lastSaveSlot` 记住手动存/读的槽，之后每下一层 `advance` 完自动 saveToCloud。
+  - **手机端美化**：index.html 加 `body::before` 漂浮光尘动画 + `button:active` 按压缩放；flash() 里 `navigator.vibrate` 震动反馈（纯触觉，不发声）。
+  - 测试：verify.mjs 39 条、verify-game.mjs 88 条全过；balance 20 局平均 8.9 层。备份 *.bak-v4-20261221。
 
 ## 代码地图（想改哪里看哪）
 
@@ -48,12 +79,12 @@ GitHub 仓库 `a123mm/dungeon-web` → Cloudflare Pages `dungeon-web.pages.dev` 
 - **战斗**：`fight()` 是回合循环；玩家出手 `playerStrike()`（含重击）和 `useSkill()`，怪物出手 `monsterStrike()`。数值统一走 `damageOf(attack, defense)`。
 - **装备**：`randomItem()` 造、`itemRows()`/`gearWrap()` 显示、`compareTag()` 对比、`wearGear()` 每场磨耐久、`durabilityOf()` 给老档补耐久字段。
 - **职业**：`CLASSES` / `PLAYABLE` / `classOf(p)` / `starterGear(cls)`。
-- **技能**：`SKILL_TIERS`（三层二选一）/ `SKILL_BY_KEY` / `hasSkill()` / `openSkills()` / `skillChoices()` / `useSkill()`；点数存在 `player.points`。
+- **技能**：`SKILL_TIERS`（六层三选一）/ `SKILL_BY_KEY` / `hasSkill()` / `openSkills()` / `skillChoices()` / `useSkill()`；点数存在 `player.points`。
 - **存档**：`playerToSave()` 按 `SAVE_FIELDS` 挑字段 → `saveToCloud()` / `loadFromCloud()`（读档用 `Object.assign(newPlayer(), saved)` 兜老档）。
 
 ## 存档字段（加玩家属性必须同步这里）
 
-`SAVE_FIELDS` = level, max_hp, hp, atk, defense, gold, xp, kills, depth, weapon, armor, bag, crit, lifesteal, dodge, talents, cls, skills, points
+`SAVE_FIELDS` = level, max_hp, hp, atk, defense, gold, xp, kills, depth, weapon, armor, bag, crit, lifesteal, dodge, talents, cls, skills, points, achievements, best_depth, pet, prestige, seen_monsters, seen_items, element
 
 - **漏加进去 → 这个属性存不上，一读档就丢。** 加了新字段记得也在这里添一笔。
 - 后端存的是**一整段 JSON blob**（`JSON.stringify(body.data)`），不做字段白名单，所以加字段**不用改数据库表**。
