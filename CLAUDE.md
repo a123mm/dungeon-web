@@ -73,6 +73,16 @@ GitHub 仓库 `a123mm/dungeon-web` → Cloudflare Pages `dungeon-web.pages.dev` 
   - **版本号 v2.1**：`game.js` 的 `GAME_VERSION = "2.1"`（职业选择界面底部显示）、index.html 登录页标题「地牢 v2.0」、manifest.json `"version": "2.0"`、APK `--version-code 2 --version-name 2.0`（build.sh）。以后每次大更新记得前后三处一起升。
   - 测试：verify.mjs 39 条、verify-game.mjs 95 条全过；balance 12 局平均 12 层。备份 *.bak-v4-20261221、game.js.bak-seed-20261221、game.js.bak-v21-20261221。
 
+- **2026-12-23 v2.2「老样子全都要」更新（五件套）**：
+  - **第 6 职业·武僧**（monk，GOLD，修行念珠+武僧绑腿）：底子 55 血/7 攻/2 防/18% 暴/10% 闪，成长 13/2/1；特色**连击**——普攻命中后按 `comboOf(p)`（底子 25%，铁拳天赋 +10%，封顶 60%）追加一记 0.6 倍快拳（各自判暴，不叠连击）。专属天赋：铁拳（攻+4 连击+10%）/禅心（血+20 闪+8%）。PLAYABLE 6 个，cls 天赋 12 个。
+  - **新词条 2 条 + 圣光套**：`critdmg` 暴伤（10~30%，暴击倍率 = 2 + 暴伤，`critMultOf()`）、`elemdmg` 元素伤害（5~15%，所有攻击额外乘区，`elemBonusOf()`）。新武器圣光战锤(16)/新护甲圣光铠甲(12)，凑齐激活**圣光套**（暴伤+30% 元素伤害+10%）。普攻/重击/二连击/连锁闪电/大招/元素爆发全接上。状态栏 companionRow 显示暴伤/元素伤害。
+  - **新怪 2 只（怪物池 22 只）**：噬魔蝙蝠（manaLeech：打中你吸 2 点能量，大招攒不起来）、巢穴蛛后（summon：每 3 回合召小蜘蛛，最多 2 只，每只每回合咬 0.35×atk）。monsterTrait 加「噬能吸蓝/召唤蛛群」标签。
+  - **新事件 2 个**：限时商人 `timedMerchant()`（左路 6%/右路 8%，只卖一件保底史诗/深层概率传说，七折；balance pick 有「太贵了，不要」分支）；祭坛升级 `altarSacrifice()`（deepAltar 第 4 选项：烧背包一件装备 → `elem_bonus` +8% 本局永久，可叠加）。
+  - **技能树第 8 层（登峰层）**：灭世一击（worldend：3.5 倍无视护甲+吃元素克制，cd7）、永恒之躯（eternal：血+80 防+5 吸血+10%）、连锁闪电（chainlight：3×0.9 倍各自判暴，cd4）。SKILL_TIERS 8 层，约 8 级走完。
+  - **存档**：SAVE_FIELDS + crit_dmg/elem_bonus/combo（小数），loadFromCloud 补 0 兜老档。
+  - **版本号 v2.2**：GAME_VERSION/index.html/manifest.json/build.sh（--version-code 4 --version-name 2.2）四处已同步。
+  - 测试：verify.mjs 39 条、verify-game.mjs 103 条全过；balance 15 局平均 10.67 层最深 23。备份 game.js.bak-v21-20261223。
+
 ## 代码地图（想改哪里看哪）
 
 - **颜色**：`END/RED/GOLD/…` 常量 + `CLASS_OF` 映射 + `toHtml()` 把颜色码转成 `<span>`。`rainbow()` 给单字上彩虹色。
@@ -87,7 +97,7 @@ GitHub 仓库 `a123mm/dungeon-web` → Cloudflare Pages `dungeon-web.pages.dev` 
 
 ## 存档字段（加玩家属性必须同步这里）
 
-`SAVE_FIELDS` = level, max_hp, hp, atk, defense, gold, xp, kills, depth, weapon, armor, bag, crit, lifesteal, dodge, talents, cls, skills, points, achievements, best_depth, pet, prestige, seen_monsters, seen_items, element
+`SAVE_FIELDS` = level, max_hp, hp, atk, defense, gold, xp, kills, depth, weapon, armor, bag, crit, lifesteal, dodge, talents, cls, skills, points, achievements, best_depth, pet, prestige, seen_monsters, seen_items, element, crit_dmg, elem_bonus, combo
 
 - **漏加进去 → 这个属性存不上，一读档就丢。** 加了新字段记得也在这里添一笔。
 - 后端存的是**一整段 JSON blob**（`JSON.stringify(body.data)`），不做字段白名单，所以加字段**不用改数据库表**。
