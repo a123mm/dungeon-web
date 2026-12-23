@@ -18,7 +18,7 @@ const RED = "\u001b[91m", GREEN = "\u001b[92m", GOLD = "\u001b[93m", BLUE = "\u0
 const PURPLE = "\u001b[95m", CYAN = "\u001b[96m", GREY = "\u001b[90m";
 const WHITE = "\u001b[97m";   // 亮白，给「普通」品质的装备用
 
-const GAME_VERSION = "2.1";   // 版本号（和 APK 的 versionName 一致）
+const GAME_VERSION = "2.2";   // 版本号（和 APK 的 versionName 一致）
 const BAG_LIMIT = 12;      // 背包上限
 const SAVE_SLOTS = 3;      // 存档槽位数
 const SEP = {};            // 行列表里放一个 SEP，就画一条横线
@@ -91,8 +91,8 @@ function toHtml(text) {
 
 
 // ===== 三、数据 =====
-const WEAPONS = [["铁剑", 3], ["精灵匕首", 5], ["秘银战斧", 8], ["暗影狼牙", 10], ["龙牙巨剑", 12], ["龙鳞战斧", 14]];
-const ARMORS = [["皮甲", 2], ["锁子甲", 4], ["秘银胸甲", 7], ["暗影披风", 8], ["龙鳞胸甲", 10]];
+const WEAPONS = [["铁剑", 3], ["精灵匕首", 5], ["秘银战斧", 8], ["暗影狼牙", 10], ["龙牙巨剑", 12], ["龙鳞战斧", 14], ["圣光战锤", 16]];
+const ARMORS = [["皮甲", 2], ["锁子甲", 4], ["秘银胸甲", 7], ["暗影披风", 8], ["龙鳞胸甲", 10], ["圣光铠甲", 12]];
 const POTIONS = [["回血药水", 25], ["大回血药水", 60]];
 // 怪物池。名字, 生命, 攻击, 战利品基数；后面几个是"特长"（没写就是普通怪）：
 //   dodge  闪避率，打它有这么多概率挥空
@@ -106,6 +106,8 @@ const POTIONS = [["回血药水", 25], ["大回血药水", 60]];
 //   flee   会逃跑：每回合有概率溜走，但金币和掉落特别肥
 //   mirror 镜像：每回合把攻击抬到跟你一样高，逼你速战速决
 //   curse  诅咒：打中你时挂上持续掉血，战后才会好
+//   manaLeech 噬能：打中你时吸走 2 点能量（大招攒不起来）
+//   summon 召唤：每 3 回合叫一只小蜘蛛助阵（最多 2 只）
 // 表里的顺序 = 解锁顺序：越靠后越强，只有下得更深才会碰见。
 const MONSTERS = [
   { name: "洞穴鼠",   hp: 10, atk: 4,  reward: 6 },
@@ -128,6 +130,8 @@ const MONSTERS = [
   { name: "幽灵王",   hp: 52, atk: 13, reward: 34, pierce: true, reborn: true },
   { name: "盗宝贼",   hp: 36, atk: 10, reward: 28, thief: true, dodge: 0.2 },
   { name: "史莱姆王", hp: 60, atk: 12, reward: 38, split: true, regen: 0.08 },
+  { name: "噬魔蝙蝠", hp: 44, atk: 14, reward: 34, manaLeech: true, dodge: 0.15 },
+  { name: "巢穴蛛后", hp: 66, atk: 13, reward: 42, summon: true },
 ];
 
 // ===== 稀有度（装备的颜色）=====
@@ -156,6 +160,9 @@ const AFFIXES = {
   dodge: { name: "闪避",   unit: "%", roll: () => 3 + Math.floor(Math.random() * 6) },
   // 破甲：打怪时按比例无视它的护甲，配合按比例减伤的新公式用
   pierce: { name: "破甲",  unit: "%", roll: () => 10 + Math.floor(Math.random() * 11) },
+  // v2.2 新词条：暴伤把暴击从 2 倍往上抬；元素伤害给所有攻击附一层额外倍率
+  critdmg: { name: "暴伤", unit: "%", roll: () => 10 + Math.floor(Math.random() * 21) },
+  elemdmg: { name: "元素伤害", unit: "%", roll: () => 5 + Math.floor(Math.random() * 11) },
 };
 const AFFIX_KEYS = Object.keys(AFFIXES);
 
@@ -166,11 +173,13 @@ const ITEM_SET = {
   "精灵匕首": "shadow", "暗影狼牙": "shadow", "暗影披风": "shadow",
   "龙牙巨剑": "dragon", "龙鳞战斧": "dragon", "龙鳞胸甲": "dragon",
   "秘银战斧": "mithril", "秘银胸甲": "mithril", "秘银护腕": "mithril",
+  "圣光战锤": "holy", "圣光铠甲": "holy",
 };
 const SETS = {
   shadow:  { name: "暗影", color: PURPLE, bonus: { crit: 0.15, dodge: 0.10 }, text: "暴击 +15%  闪避 +10%" },
   dragon:  { name: "龙鳞", color: RED,    bonus: { atk: 6, def: 3 },          text: "攻击 +6  防御 +3" },
   mithril: { name: "秘银", color: CYAN,   bonus: { def: 4, steal: 0.10 },     text: "防御 +4  吸血 +10%" },
+  holy:    { name: "圣光", color: GOLD,   bonus: { critdmg: 30, elemdmg: 10 }, text: "暴伤 +30%  元素伤害 +10%" },
 };
 const setOfItem = (item) => (item && ITEM_SET[item.name]) || null;
 
@@ -213,6 +222,8 @@ const TALENTS = [
   { key: "swift",  name: "疾风",     cls: "ranger",  text: "闪避 +12%",          run: (p) => { p.dodge += 0.12; } },
   { key: "necro",  name: "亡者学识", cls: "necromancer", text: "攻击 +4，吸血 +8%", run: (p) => { p.atk += 4; p.lifesteal += 0.08; } },
   { key: "soulbind", name: "灵魂链接", cls: "necromancer", text: "生命上限 +18，防御 +1", run: (p) => { p.max_hp += 18; p.hp = Math.min(p.max_hp, p.hp + 18); p.defense += 1; } },
+  { key: "ironfist", name: "铁拳", cls: "monk", text: "攻击 +4，连击触发率 +10%", run: (p) => { p.atk += 4; p.combo = Math.min(0.60, (p.combo || 0) + 0.10); } },
+  { key: "zenbody", name: "禅心", cls: "monk", text: "生命上限 +20，闪避 +8%", run: (p) => { p.max_hp += 20; p.hp = Math.min(p.max_hp, p.hp + 20); p.dodge += 0.08; } },
 ];
 const TALENT_NAME = {};
 for (const talent of TALENTS) TALENT_NAME[talent.key] = talent.name;
@@ -265,8 +276,15 @@ const CLASSES = {
     start: { weapon: ["骨杖", 5] },
     pet: "skeleton",              // 死灵法师开局带一只骷髅仆从
   },
+  monk: {
+    name: "武僧", tag: "拳风连击·越打越顺", color: GOLD,
+    max_hp: 55, atk: 7, defense: 2, crit: 0.18, dodge: 0.10,
+    growth: { hp: 13, atk: 2, def: 1 },
+    start: { weapon: ["修行念珠", 4], armor: ["武僧绑腿", 2] },
+    combo: 0.25,                  // 普攻命中后 25% 概率追加一记 0.6 倍的连击
+  },
 };
-const PLAYABLE = ["warrior", "rogue", "mage", "ranger", "necromancer"];   // 开局能选的五个（冒险者不算）
+const PLAYABLE = ["warrior", "rogue", "mage", "ranger", "necromancer", "monk"];   // 开局能选的六个（冒险者不算）
 
 /** 拿到玩家所属职业的那份资料；老存档没有 cls 就按冒险者算。 */
 const classOf = (player) => CLASSES[player.cls] || CLASSES.classic;
@@ -276,9 +294,9 @@ const classOf = (player) => CLASSES[player.cls] || CLASSES.classic;
 //   天赋 = 升级时随机抽三个，白送，纯被动加成
 //   技能 = 自己挑，花技能点，有主动技能（战斗里多出按钮）
 //
-// 一共七层（第 7 层是终极层），每层三个技能三选一：点亮了其中一个，另外两个这一局就放弃了。
-// 必须逐层往下点（点了第一层才能点第二层），所以一局最多学七个、花七点。
-// 升级给 1 点，所以大约 7 级能把树走完。
+// 一共八层（第 7、8 层是终极层），每层三个技能三选一：点亮了其中一个，另外两个这一局就放弃了。
+// 必须逐层往下点（点了第一层才能点第二层），所以一局最多学八个、花八点。
+// 升级给 1 点，所以大约 8 级能把树走完。
 const SKILL_TIERS = [
   [
     { key: "smash", name: "强力打击", kind: "active", cooldown: 2,
@@ -347,6 +365,16 @@ const SKILL_TIERS = [
     { key: "elementburst", name: "元素爆发", kind: "active", cooldown: 5, mult: 2.4, elemBoost: true,
       text: "2.4 倍攻击，若克制怪物元素伤害再 ×1.5" },
   ],
+  [
+    // 第 8 层·登峰层（v2.2）：技能树再往下一层，真正的大招三选一
+    { key: "worldend", name: "灭世一击", kind: "active", cooldown: 7, mult: 3.5, ignoreDef: true, elemBoost: true,
+      text: "3.5 倍攻击，无视护甲，克制元素再乘克制倍率" },
+    { key: "eternal", name: "永恒之躯", kind: "passive",
+      text: "生命上限 +80，防御 +5，吸血 +10%",
+      run: (p) => { p.max_hp += 80; p.hp = Math.min(p.max_hp, p.hp + 80); p.defense += 5; p.lifesteal += 0.10; } },
+    { key: "chainlight", name: "连锁闪电", kind: "active", cooldown: 4,
+      text: "连劈三下，每下 0.9 倍攻击（各自判定暴击）" },
+  ],
 ];
 
 /** 技能 key → 技能本身，战斗和技能树里都要按 key 找回来。 */
@@ -360,7 +388,8 @@ const SAVE_FIELDS = ["level", "max_hp", "hp", "atk", "defense",
                      "gold", "xp", "kills", "depth", "weapon", "armor", "bag",
                      "crit", "lifesteal", "dodge", "talents", "cls",
                      "skills", "points", "achievements", "best_depth",
-                     "pet", "prestige", "seen_monsters", "seen_items", "element"];
+                     "pet", "prestige", "seen_monsters", "seen_items", "element",
+                     "crit_dmg", "elem_bonus", "combo"];   // v2.2：暴伤/元素伤害/连击率（都是小数）
 
 // ===== 元素克制（火/冰/雷）=====
 // 玩家开局选一个元素亲和；怪物也有元素。打克制元素 ×1.5，被克 ×0.7，同系或无关 ×1。
@@ -513,6 +542,7 @@ function newPlayer(cls = "classic") {
                    talents: [], skills: [], points: 0, cls: cls,
                    achievements: [], best_depth: 1,
                    pet: null, prestige: 0, seen_monsters: [], seen_items: [], element: null,
+                   crit_dmg: 0, elem_bonus: 0, combo: info.combo || 0,
                    gold: 0, xp: 0, kills: 0, depth: 1, weapon: null, armor: null, bag: [] };
   // 白送的装备：战士两件，刺客和法师各一把武器
   if (info.start.weapon) player.weapon = starterGear("weapon", info.start.weapon[0], info.start.weapon[1]);
@@ -539,6 +569,11 @@ const stealOf = (p) => p.lifesteal + gearBonus(p, "steal") / 100 + setBonus(p, "
 const dodgeOf = (p) => p.dodge + gearBonus(p, "dodge") / 100 + setBonus(p, "dodge");
 // 破甲最多削 60% 防御，免得把怪扒成裸体
 const pierceOf = (p) => Math.min(60, gearBonus(p, "pierce")) / 100;
+// v2.2：暴击倍率 = 2 + 暴伤（词条/套装存的是整数百分，天赋存小数）；元素伤害 = 额外乘区
+const critMultOf = (p) => 2 + (p.crit_dmg || 0) + (gearBonus(p, "critdmg") + setBonus(p, "critdmg")) / 100;
+const elemBonusOf = (p) => (p.elem_bonus || 0) + (gearBonus(p, "elemdmg") + setBonus(p, "elemdmg")) / 100;
+/** 连击触发率（武僧底子 25%，铁拳天赋再 +10%，封顶 60%）。老存档没有就当 0。 */
+const comboOf = (p) => Math.min(0.60, p.combo || 0);
 /** 玩家打这只怪时，它实际还剩多少护甲（破甲词缀在这里生效）。 */
 function pierceDefense(player, monster) {
   return Math.max(0, Math.floor((monster.defense || 0) * (1 - pierceOf(player))));
@@ -735,6 +770,8 @@ function spawn(depth, boss) {
     curse: !!base.curse,
     reborn: !!base.reborn,
     thief: !!base.thief,
+    manaLeech: !!base.manaLeech,
+    summon: !!base.summon,
     element: pickOne(ELEMENT_KEYS),     // 每只怪随机带一个元素，给元素克制用
   };
   // 宝藏哥布林：血薄但跑得飞快，金币翻好几倍，是"追着打就发财"的肥羊
@@ -893,6 +930,10 @@ function companionRow(player) {
     parts.push(k.color + "宠物 " + k.name + " Lv." + (player.pet.level || 1) + END);
   }
   if (player.prestige > 0) parts.push(GOLD + "第 " + player.prestige + " 世" + END);
+  // v2.2：暴伤/元素伤害堆起来了就亮出来，一眼知道这局走的是什么流派
+  const cd = critMultOf(player) - 2, eb = elemBonusOf(player);
+  if (cd > 0.001) parts.push(RED + "暴伤 +" + Math.round(cd * 100) + "%" + END);
+  if (eb > 0.001) parts.push(CYAN + "元素伤害 +" + Math.round(eb * 100) + "%" + END);
   return parts.length ? parts.join("   ") : GREY + "尚无宠物 / 元素" + END;
 }
 
@@ -935,6 +976,8 @@ function monsterTrait(monster) {
   if (monster.curse) tags.push("诅咒缠身");
   if (monster.reborn) tags.push("浴火重生");
   if (monster.thief) tags.push("偷金窃贼");
+  if (monster.manaLeech) tags.push("噬能吸蓝");
+  if (monster.summon) tags.push("召唤蛛群");
   return tags.length ? "   " + GREY + "（" + tags.join("、") + "）" + END : "";
 }
 
@@ -1312,7 +1355,8 @@ function playerStrike(player, monster, log, heavy) {
   }
   let damage;
   let crit = false;
-  const elem = elementMult(attackElement(player), monster.element);   // 元素克制倍率（武器附魔优先）
+  // 元素克制倍率（武器附魔优先）× 元素伤害词条的额外乘区（v2.2）
+  const elem = elementMult(attackElement(player), monster.element) * (1 + elemBonusOf(player));
   const elemTag = elem > 1 ? GREEN + "克制！" + END + " " : elem < 1 ? GREY + "被抗… " + END : "";
   if (heavy) {
     if (Math.random() < 0.35) {
@@ -1324,14 +1368,21 @@ function playerStrike(player, monster, log, heavy) {
     add(log, elemTag + BOLD + "重击！" + END + " " + PURPLE + monster.name + END + " 受到 " +
              GOLD + damage + END + " 点伤害。");
   } else {
-    // 普通攻击按"暴击率"决定会不会打出双倍伤害（天赋和装备词条能把它堆起来）
+    // 普通攻击按"暴击率"决定暴击；暴击倍率 = 2 + 暴伤（v2.2 暴伤词条/圣光套能往上堆）
     crit = Math.random() < critOf(player);
     const mark = crit ? GOLD + "暴击！" + END + " " : "";
-    damage = Math.max(1, Math.round(damageOf(attackOf(player) * (crit ? 2 : 1), pierceDefense(player, monster)) * elem));
+    damage = Math.max(1, Math.round(damageOf(attackOf(player) * (crit ? critMultOf(player) : 1), pierceDefense(player, monster)) * elem));
     add(log, elemTag + mark + "你击中 " + PURPLE + monster.name + END + "，造成 " + GOLD + damage + END + " 点伤害。");
   }
   dealDamage(player, monster, log, damage, crit);
   gainEnergy(player, log, crit ? 2 : 1);    // 命中攒能量，暴击攒更多
+  // v2.2 武僧连击：普攻命中后按连击率追加一记 0.6 倍快拳（不叠连击、不吃重击挥空）
+  if (!heavy && monster.hp > 0 && Math.random() < comboOf(player)) {
+    const comboCrit = Math.random() < critOf(player);
+    const comboDmg = Math.max(1, Math.round(damageOf(attackOf(player) * 0.6 * (comboCrit ? critMultOf(player) : 1), pierceDefense(player, monster)) * elem));
+    add(log, GOLD + "连击！" + END + " 你顺势补上一拳，" + PURPLE + monster.name + END + " 再受 " + GOLD + comboDmg + END + " 点伤害。");
+    dealDamage(player, monster, log, comboDmg, comboCrit);
+  }
   pause(0.45);
   return monster.hp <= 0;
 }
@@ -1345,7 +1396,7 @@ function gainEnergy(player, log, amount) {
 /** 大招：消耗全部能量，对怪造成 3 倍攻击的真实伤害（无视护甲），必中。 */
 function useUltimate(player, monster, log) {
   player.energy = 0;
-  const damage = Math.max(1, Math.round(damageOf(attackOf(player) * 3, 0) * elementMult(attackElement(player), monster.element)));
+  const damage = Math.max(1, Math.round(damageOf(attackOf(player) * 3, 0) * elementMult(attackElement(player), monster.element) * (1 + elemBonusOf(player))));
   add(log, RED + BOLD + "★ 全屏大招！" + END + " 能量倾泻而出，" + PURPLE + monster.name + END +
            " 硬吃 " + GOLD + damage + END + " 点伤害！");
   flash("gold");
@@ -1392,11 +1443,22 @@ function useSkill(player, monster, log, skill, cooldowns) {
     let total = 0;
     for (let i = 0; i < 2 && monster.hp > 0; i++) {
       const crit = Math.random() < critOf(player);
-      const damage = damageOf(attackOf(player) * 0.7 * (crit ? 2 : 1), pierceDefense(player, monster));
+      const damage = damageOf(attackOf(player) * 0.7 * (crit ? critMultOf(player) : 1), pierceDefense(player, monster));
       total += damage;
       dealDamage(player, monster, log, damage, crit);
     }
     add(log, GOLD + BOLD + "二连击！" + END + " " + PURPLE + monster.name + END +
+             " 一共挨了 " + GOLD + total + END + " 点伤害。");
+  } else if (skill.key === "chainlight") {
+    // 第 8 层·连锁闪电：连劈三下，每下各自判定暴击（暴伤词条在这里收益最大）
+    let total = 0;
+    for (let i = 0; i < 3 && monster.hp > 0; i++) {
+      const crit = Math.random() < critOf(player);
+      const damage = damageOf(attackOf(player) * 0.9 * (crit ? critMultOf(player) : 1), pierceDefense(player, monster));
+      total += damage;
+      dealDamage(player, monster, log, damage, crit);
+    }
+    add(log, GOLD + BOLD + "连锁闪电！" + END + " 三道雷光连环劈下，" + PURPLE + monster.name + END +
              " 一共挨了 " + GOLD + total + END + " 点伤害。");
   } else if (skill.key === "thrust") {
     const damage = damageOf(attackOf(player) * 1.3, pierceDefense(player, monster));
@@ -1418,7 +1480,7 @@ function useSkill(player, monster, log, skill, cooldowns) {
   } else if (skill.mult) {
     // 通用主动：伤害倍率写在技能表里，ignoreDef 的技能直接不吃护甲
     const defense = skill.ignoreDef ? 0 : pierceDefense(player, monster);
-    const elem = skill.elemBoost ? elementMult(attackElement(player), monster.element) : 1;
+    const elem = (skill.elemBoost ? elementMult(attackElement(player), monster.element) : 1) * (1 + elemBonusOf(player));
     const damage = Math.max(1, Math.round(damageOf(attackOf(player) * skill.mult, defense) * elem));
     add(log, GOLD + BOLD + skill.name + "！" + END + " " + PURPLE + monster.name + END +
              (elem > 1 ? " " + GREEN + "元素克制！" + END : "") + " 受到 " + GOLD + damage + END + " 点伤害。");
@@ -1555,6 +1617,23 @@ function monsterStrike(player, monster, log, round) {
     player.curseTurns = 3;
     player.curseDmg = Math.max(2, Math.floor(monster.atk * 0.25));
     add(log, PURPLE + monster.name + " 在你身上刻下诅咒，接下来几回合会持续掉血！" + END);
+  }
+  // v2.2 噬魔蝙蝠：打中你时吸走 2 点能量——大招攒不起来，逼你靠普攻/技能速战
+  if (monster.manaLeech && (player.energy || 0) > 0) {
+    const drained = Math.min(2, player.energy);
+    player.energy -= drained;
+    add(log, PURPLE + monster.name + " 舔了舔你的伤口，吸走 " + drained + " 点能量！" + END);
+  }
+  // v2.2 巢穴蛛后：每 3 回合叫一只小蜘蛛助阵（最多 2 只），小蜘蛛每回合各咬你一口
+  if (monster.summon && round % 3 === 0 && (monster.minions || 0) < 2) {
+    monster.minions = (monster.minions || 0) + 1;
+    add(log, PURPLE + monster.name + " 腹部鼓动，一只小蜘蛛从卵囊里钻了出来！（助阵 " + monster.minions + "/2）" + END);
+  }
+  if (monster.minions > 0 && player.hp > 0) {
+    const bite = Math.max(1, damageOf(Math.floor(monster.atk * 0.35) * monster.minions, guardOf(player)));
+    player.hp -= bite;
+    flash("red");
+    add(log, RED + monster.minions + " 只小蜘蛛扑上来撕咬，你受到 " + bite + " 点伤害。" + END);
   }
 }
 
@@ -1989,6 +2068,46 @@ async function shop(player, log) {
   }
 }
 
+// ===== v2.2 限时商人：只卖一件狠货（至少史诗），价格七折，买不买随你 =====
+// 跟流浪商人的区别：货只有一件、品质保底史诗、深层有机会出传说，而且打折。
+// 撞见概率写在 advance() 的路线表里（左路 6%、右路 8%）。
+async function timedMerchant(player, log) {
+  const rarity = Math.random() < Math.min(0.35, 0.10 + player.depth * 0.015) ? "legendary" : "epic";
+  const item = randomItem(player.depth, true, rarity);
+  const price = Math.floor(priceOf(item) * 0.7);   // 七折狠货
+  add(log, GOLD + "一个戴斗篷的商人从阴影里闪出来：“就这一件，过时不候。”" + END);
+  pause(0.6);
+  const lines = itemRows(player, item);
+  const rows = [
+    BOLD + GOLD + "※ 限时商人" + END + "   " + GREY + "你有 " + player.gold + " 金币" + END, SEP,
+    ...lines,
+    SEP,
+    "只要 " + GOLD + BOLD + price + " 金" + END + GREY + "（原价 " + priceOf(item) + "，七折）" + END,
+    GREY + "他随时会走——错过就没了。" + END,
+  ];
+  show(rows, GOLD);
+  const choice = await ask([
+    { key: "1", label: "买下（" + price + "金）" },
+    { key: "2", label: "太贵了，不要" },
+  ]);
+  if (choice === "1") {
+    if (player.gold < price) {
+      add(log, RED + "钱不够，商人啧了一声，消失在阴影里。" + END);
+    } else if (player.bag.length >= BAG_LIMIT) {
+      add(log, RED + "背包满了，商人摇摇头走了。" + END);
+    } else {
+      player.gold -= price;
+      player.bag.push(item);
+      add(log, GREEN + "你买下 " + itemName(item) + qualityTag(item) + "，商人一闪就不见了。" + END);
+      if (item.perfect) flash("white");
+      recordSeen(player, null, item);
+    }
+  } else {
+    add(log, GREY + "斗篷一翻，商人没了影，只剩地上一枚脚印。" + END);
+  }
+  pause(0.6);
+}
+
 // ===== 铁匠铺：强化身上装备 / 合成背包里的两件同部位装备 =====
 // 强化：花金币把武器或护甲的基础值 +1，最多强化 5 次（记在 item.enhance 上，跟着存档走）。
 // 合成：选背包里两件同部位装备，熔成一件——基础值取两者较高者再 +2，品质取较高者，
@@ -2176,19 +2295,21 @@ async function advance(player, log) {
   const route = await chooseRoute(player, log);
   const roll = Math.random();
   if (route === "left") {
-    if (roll < 0.55) await fight(player, Math.random() < ELITE_ODDS + 0.08 ? spawnElite(player.depth) : spawn(player.depth), log);
-    else if (roll < 0.70) await chest(player, log);
-    else if (roll < 0.80) await mysteryBox(player, log);
-    else if (roll < 0.88) await gambler(player, log);
+    if (roll < 0.52) await fight(player, Math.random() < ELITE_ODDS + 0.08 ? spawnElite(player.depth) : spawn(player.depth), log);
+    else if (roll < 0.66) await chest(player, log);
+    else if (roll < 0.75) await mysteryBox(player, log);
+    else if (roll < 0.82) await gambler(player, log);
+    else if (roll < 0.88) await timedMerchant(player, log);   // v2.2 限时商人（左路 6%）
     else if (roll < 0.94) await trap(player, log);
     else await blacksmith(player, log);
   } else {
-    if (roll < 0.30) await fight(player, spawn(player.depth), log);
-    else if (roll < 0.46) await fountain(player, log);
-    else if (roll < 0.62) await shop(player, log);
-    else if (roll < 0.72) await blacksmith(player, log);
-    else if (roll < 0.82) await chest(player, log);
-    else if (roll < 0.90) await gambler(player, log);
+    if (roll < 0.28) await fight(player, spawn(player.depth), log);
+    else if (roll < 0.43) await fountain(player, log);
+    else if (roll < 0.58) await shop(player, log);
+    else if (roll < 0.67) await blacksmith(player, log);
+    else if (roll < 0.76) await chest(player, log);
+    else if (roll < 0.84) await gambler(player, log);
+    else if (roll < 0.92) await timedMerchant(player, log);   // v2.2 限时商人（右路 8%）
     else { add(log, GREY + "这一层空荡荡的，只有滴水声。" + END); pause(0.5); }
   }
 }
@@ -2256,6 +2377,10 @@ async function loadFromCloud(slot) {
   if (typeof player.prestige !== "number") player.prestige = 0;
   if (player.pet === undefined) player.pet = null;
   if (player.element === undefined) player.element = null;
+  // v2.2 新字段：老存档没有就补 0，不会坏档
+  if (typeof player.crit_dmg !== "number") player.crit_dmg = 0;
+  if (typeof player.elem_bonus !== "number") player.elem_bonus = 0;
+  if (typeof player.combo !== "number") player.combo = 0;
   return [player, (res.data.log || []).map(String)];
 }
 
@@ -2504,13 +2629,18 @@ async function deepAltar(player, log) {
     "祭坛低声呢喃，像是在问你要拿什么来换。",
     GREY + "卖血换力量：-" + blood + " 生命，攻击 +4" + END,
     GREY + "献金回血：-" + price + " 金币，回 " + healAmount + " 生命" + END,
+    GREY + "献祭装备：背包里一件装备 → 元素伤害永久 +8%（本局）" + END,
   ], PURPLE);
 
-  const choice = await ask([
+  // v2.2 祭坛升级：献上一件装备，换永久的元素伤害 +8%（本局有效，记进存档）
+  const gearInBag = player.bag.filter((i) => i.kind !== "potion");
+  const altarChoices = [
     { key: "1", label: blood > 0 ? "割血换力量（-" + blood + "生命，攻击+4）" : "割血换力量（生命不足）" },
     { key: "2", label: "献金回血（-" + price + "金币）" },
-    { key: "3", label: "不碰它" },
-  ]);
+  ];
+  if (gearInBag.length) altarChoices.push({ key: "4", label: "献祭装备（元素伤害+8%）" });
+  altarChoices.push({ key: "3", label: "不碰它" });
+  const choice = await ask(altarChoices);
 
   if (choice === "1") {
     if (blood <= 0) {
@@ -2528,10 +2658,34 @@ async function deepAltar(player, log) {
     } else {
       add(log, GREY + "你的金币不够，祭坛毫无反应。" + END);
     }
+  } else if (choice === "4") {
+    await altarSacrifice(player, log);
   } else {
     add(log, GREY + "你绕开了祭坛，它在你背后慢慢合拢。" + END);
   }
   pause(0.6);
+}
+
+/** v2.2 祭坛献祭：挑背包里一件装备烧掉，元素伤害永久 +8%（本局，可叠加）。 */
+async function altarSacrifice(player, log) {
+  const gear = player.bag.filter((i) => i.kind !== "potion");
+  if (!gear.length) { add(log, GREY + "背包里没有装备可献祭。" + END); return; }
+  const rows = [BOLD + PURPLE + "献祭哪件装备？" + END + "   " + GREY + "烧掉它，元素伤害永久 +8%（本局）" + END, SEP];
+  gear.forEach((item, i) => {
+    const lines = itemRows(player, item);
+    rows.push("[" + (i + 1) + "] " + lines[0]);
+    for (const line of lines.slice(1)) rows.push(line);
+  });
+  show(rows, PURPLE);
+  const choices = gear.map((item, i) => ({ key: String(i + 1), label: (i + 1) + " " + item.name }));
+  choices.push({ key: "0", label: "返回" });
+  const choice = await ask(choices);
+  if (choice === "0") return;
+  const gone = gear[Number(choice) - 1];
+  player.bag.splice(player.bag.indexOf(gone), 1);
+  player.elem_bonus = (player.elem_bonus || 0) + 0.08;
+  add(log, PURPLE + BOLD + gone.name + " 在祭坛上化成灰烬——元素伤害永久 +8%！" + END);
+  flash("white");
 }
 
 async function play() {
