@@ -82,6 +82,12 @@ GitHub 仓库 `a123mm/dungeon-web` → Cloudflare Pages `dungeon-web.pages.dev` 
   - **存档**：SAVE_FIELDS + crit_dmg/elem_bonus/combo（小数），loadFromCloud 补 0 兜老档。
   - **版本号 v2.2**：GAME_VERSION/index.html/manifest.json/build.sh（--version-code 4 --version-name 2.2）四处已同步。
   - 测试：verify.mjs 39 条、verify-game.mjs 103 条全过；balance 15 局平均 10.67 层最深 23。备份 game.js.bak-v21-20261223。
+  - **2026-12-29 v2.3「圣物·魔晶·生态区·战报」四合一大更新**：
+    - **圣物系统**：`RELICS`（8 种：不死鸟羽毛/贪婪沙漏/元素棱镜/血族獠牙/永恒磨刀石/玄武盾核/幸运金币/狂战之心），击败首领后 `chooseRelic()` 三选一，不占格子不掉耐久本局永久有效；`hurtPlayer()` 统一接管玄武减伤 10% + 不死鸟挡死 1 次 + 生态区承伤倍率。
+    - **分解修耐久与重铸**：背包加「分解」`disassembleFromBag()`（按品质得 1/3/6/12 魔晶 `shards`）、「修耐久（2魔晶）」`repairEquipped()`（回满身上装备耐久）；铁匠铺加 [5]「魔晶重铸」（花 5 魔晶重摇武器词条）。
+    - **地牢生态区**：`BIOMES` / `biomeOf(depth)` 每 5 层换规则与边框色——潮湿石窟(1-5)、毒雾沼泽(6-10 回血-20% 吸血+5%)、熔岩地核(11-15 火系×1.3)、虚空深渊(16+ 暴击+10% 双方×1.15 金币+25%)。
+    - **战绩分享卡**：`buildShareCard()` / `copyShareCard()`，结局 `ending`/`farewell` 加「复制战报」（含职业/层数/装备/圣物/种子/网址，点一次后隐藏避免随机脚本卡死）。
+    - **存档与版本号**：SAVE_FIELDS + relics/shards/relic_flags，loadFromCloud 补默认；版本号四处同步 **2.3**（build.sh versionCode 5）。测试 verify-game 108 条、verify 39 条全过。
 
 ## 代码地图（想改哪里看哪）
 
@@ -97,7 +103,7 @@ GitHub 仓库 `a123mm/dungeon-web` → Cloudflare Pages `dungeon-web.pages.dev` 
 
 ## 存档字段（加玩家属性必须同步这里）
 
-`SAVE_FIELDS` = level, max_hp, hp, atk, defense, gold, xp, kills, depth, weapon, armor, bag, crit, lifesteal, dodge, talents, cls, skills, points, achievements, best_depth, pet, prestige, seen_monsters, seen_items, element, crit_dmg, elem_bonus, combo
+`SAVE_FIELDS` = level, max_hp, hp, atk, defense, gold, xp, kills, depth, weapon, armor, bag, crit, lifesteal, dodge, talents, cls, skills, points, achievements, best_depth, pet, prestige, seen_monsters, seen_items, element, crit_dmg, elem_bonus, combo, relics, shards, relic_flags
 
 - **漏加进去 → 这个属性存不上，一读档就丢。** 加了新字段记得也在这里添一笔。
 - 后端存的是**一整段 JSON blob**（`JSON.stringify(body.data)`），不做字段白名单，所以加字段**不用改数据库表**。
