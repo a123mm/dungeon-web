@@ -18,7 +18,7 @@ const RED = "\u001b[91m", GREEN = "\u001b[92m", GOLD = "\u001b[93m", BLUE = "\u0
 const PURPLE = "\u001b[95m", CYAN = "\u001b[96m", GREY = "\u001b[90m";
 const WHITE = "\u001b[97m";   // 亮白，给「普通」品质的装备用
 
-const GAME_VERSION = "2.2";   // 版本号（和 APK 的 versionName 一致）
+const GAME_VERSION = "2.3";   // 版本号（和 APK 的 versionName 一致）
 const BAG_LIMIT = 12;      // 背包上限
 const SAVE_SLOTS = 3;      // 存档槽位数
 const SEP = {};            // 行列表里放一个 SEP，就画一条横线
@@ -389,7 +389,8 @@ const SAVE_FIELDS = ["level", "max_hp", "hp", "atk", "defense",
                      "crit", "lifesteal", "dodge", "talents", "cls",
                      "skills", "points", "achievements", "best_depth",
                      "pet", "prestige", "seen_monsters", "seen_items", "element",
-                     "crit_dmg", "elem_bonus", "combo"];   // v2.2：暴伤/元素伤害/连击率（都是小数）
+                     "crit_dmg", "elem_bonus", "combo",
+                     "relics", "shards", "relic_flags"];   // v2.3：圣物/魔晶/圣物触发标记
 
 // ===== 元素克制（火/冰/雷）=====
 // 玩家开局选一个元素亲和；怪物也有元素。打克制元素 ×1.5，被克 ×0.7，同系或无关 ×1。
@@ -401,9 +402,11 @@ const ELEMENTS = {
 };
 const ELEMENT_KEYS = Object.keys(ELEMENTS);
 /** 玩家元素打怪物元素的倍率。 */
-function elementMult(playerElement, monsterElement) {
+function elementMult(playerElement, monsterElement, player) {
   if (!playerElement || !monsterElement) return 1;
-  if (ELEMENTS[playerElement] && ELEMENTS[playerElement].beats === monsterElement) return 1.5;
+  if (ELEMENTS[playerElement] && ELEMENTS[playerElement].beats === monsterElement) {
+    return (player && hasRelic(player, "prism")) ? 2.1 : 1.5;
+  }
   if (ELEMENTS[monsterElement] && ELEMENTS[monsterElement].beats === playerElement) return 0.7;
   return 1;
 }
@@ -417,6 +420,33 @@ const PET_KINDS = {
   drake:   { name: "幼龙",   color: RED,    text: "每回合喷火（你攻击的 50%）",      mult: 0.50 },
   skeleton:{ name: "骷髅仆从", color: GREY, text: "每回合帮砍一刀（你攻击的 30%），死灵法师专属", mult: 0.30 },
 };
+
+// ===== v2.3 圣物系统（打赢首领三选一，不占格子、不掉耐久、本局永久生效）=====
+const RELICS = [
+  { key: "phoenix",      name: "不死鸟羽毛", color: RED,    text: "挡住一次致命伤并回血 35%（本局限 1 次）" },
+  { key: "hourglass",    name: "贪婪沙漏",   color: GOLD,   text: "金币获取 +40%，但怪物攻击 +15%" },
+  { key: "prism",        name: "元素棱镜",   color: CYAN,   text: "元素克制倍率从 1.5 提升到 2.1" },
+  { key: "vampire_fang", name: "血族獠牙",   color: PURPLE, text: "吸血 +8%，暴击时额外回 3 点生命" },
+  { key: "whetstone",    name: "永恒磨刀石", color: GOLD,   text: "攻击 +4，耐久消耗有 50% 概率豁免" },
+  { key: "shield_core",  name: "玄武盾核",   color: CYAN,   text: "受到伤害减少 10%（与防御叠加）" },
+  { key: "lucky_coin",   name: "幸运金币",   color: GOLD,   text: "暴击率 +12%，闪避 +8%" },
+  { key: "berserk_heart",name: "狂战之心",   color: RED,    text: "生命低于一半时，造成的伤害 +30%" },
+];
+const RELIC_BY_KEY = {};
+for (const r of RELICS) RELIC_BY_KEY[r.key] = r;
+const hasRelic = (p, key) => Array.isArray(p.relics) && p.relics.includes(key);
+
+// ===== v2.3 地牢生态区（每 5 层换法则和边框色）=====
+const BIOMES = [
+  { min: 1,  max: 5,  key: "cave",  name: "潮湿石窟", color: CYAN,   desc: "普通的地下石窟" },
+  { min: 6,  max: 10, key: "swamp", name: "毒雾沼泽", color: GREEN,  desc: "回血效果 -20%，吸血额外 +5%" },
+  { min: 11, max: 15, key: "lava",  name: "熔岩地核", color: RED,    desc: "火系伤害 ×1.3" },
+  { min: 16, max: 999,key: "void",  name: "虚空深渊", color: PURPLE, desc: "暴击 +10%，双方伤害 ×1.15，金币 +25%" },
+];
+function biomeOf(depth) {
+  return BIOMES.find((b) => depth >= b.min && depth <= b.max) || BIOMES[0];
+}
+
 
 // ===== 转生（prestige）：到第 20 层可转生，重置但留永久加成 =====
 const PRESTIGE_DEPTH = 20;
@@ -543,6 +573,7 @@ function newPlayer(cls = "classic") {
                    achievements: [], best_depth: 1,
                    pet: null, prestige: 0, seen_monsters: [], seen_items: [], element: null,
                    crit_dmg: 0, elem_bonus: 0, combo: info.combo || 0,
+                   relics: [], shards: 0, relic_flags: {},
                    gold: 0, xp: 0, kills: 0, depth: 1, weapon: null, armor: null, bag: [] };
   // 白送的装备：战士两件，刺客和法师各一把武器
   if (info.start.weapon) player.weapon = starterGear("weapon", info.start.weapon[0], info.start.weapon[1]);
@@ -561,12 +592,15 @@ function gearBonus(player, key) {
   return total;
 }
 
-const attackOf = (p) => p.atk + (p.weapon ? p.weapon.value : 0) + gearBonus(p, "atk") + setBonus(p, "atk");
+const attackOf = (p) => p.atk + (p.weapon ? p.weapon.value : 0) + gearBonus(p, "atk") + setBonus(p, "atk") + (hasRelic(p, "whetstone") ? 4 : 0);
 const guardOf = (p) => p.defense + (p.armor ? p.armor.value : 0) + gearBonus(p, "def") + setBonus(p, "def");
-// 暴击、吸血、闪避：天赋加的 + 装备词条加的（词条存的是整数，例如 12 表示 12%）+ 套装加成
-const critOf = (p) => p.crit + gearBonus(p, "crit") / 100 + setBonus(p, "crit");
-const stealOf = (p) => p.lifesteal + gearBonus(p, "steal") / 100 + setBonus(p, "steal");
-const dodgeOf = (p) => p.dodge + gearBonus(p, "dodge") / 100 + setBonus(p, "dodge");
+// 暴击、吸血、闪避：天赋加的 + 装备词条加的 + 套装加成 + 圣物/生态区加成
+const critOf = (p) => p.crit + gearBonus(p, "crit") / 100 + setBonus(p, "crit") +
+  (hasRelic(p, "lucky_coin") ? 0.12 : 0) + (biomeOf(p.depth || 1).key === "void" ? 0.10 : 0);
+const stealOf = (p) => p.lifesteal + gearBonus(p, "steal") / 100 + setBonus(p, "steal") +
+  (hasRelic(p, "vampire_fang") ? 0.08 : 0) + (biomeOf(p.depth || 1).key === "swamp" ? 0.05 : 0);
+const dodgeOf = (p) => p.dodge + gearBonus(p, "dodge") / 100 + setBonus(p, "dodge") +
+  (hasRelic(p, "lucky_coin") ? 0.08 : 0);
 // 破甲最多削 60% 防御，免得把怪扒成裸体
 const pierceOf = (p) => Math.min(60, gearBonus(p, "pierce")) / 100;
 // v2.2：暴击倍率 = 2 + 暴伤（词条/套装存的是整数百分，天赋存小数）；元素伤害 = 额外乘区
@@ -734,6 +768,7 @@ const PRESTIGE_MONSTERS = [
   { name: "混沌骑士", hp: 70, atk: 20, reward: 55, thorns: 0.3 },
 ];
 let CURRENT_PRESTIGE = 0;      // 当前这一局的转生次数（开局/读档/转生时更新）
+let CURRENT_HOURGLASS = false; // 当前局是否带着贪婪沙漏圣物
 
 function spawn(depth, boss) {
   // 池子是一个跟着深度往上挪的窗口：每往下 1.5 层，整窗口往前挪一格。
@@ -751,7 +786,7 @@ function spawn(depth, boss) {
     level: depth,
     max_hp: Math.floor(base.hp * grow),
     hp: Math.floor(base.hp * grow),
-    atk: Math.floor(base.atk * (1 + 0.08 * (depth - 1))),
+    atk: Math.floor(base.atk * (1 + 0.08 * (depth - 1)) * (CURRENT_HOURGLASS ? 1.15 : 1)),
     // 怪也有护甲，跟着深度涨：防止后期玩家一发暴击就把怪整个抹掉
     defense: Math.floor((depth - 1) * 1.2 * (base.armor || 1)),
     xp: Math.floor(base.reward * grow),
@@ -908,7 +943,8 @@ function statusRows(player) {
       durabilityText(player.armor)
     : GREY + "布衣" + END;
   return [
-    "生命 " + bar(player.hp, player.max_hp, 20, RED) + "  金币 " + GOLD + player.gold + END,
+    "生命 " + bar(player.hp, player.max_hp, 20, RED) + "  金币 " + GOLD + player.gold + END +
+      ((player.shards || 0) > 0 ? "  " + CYAN + "魔晶 " + player.shards + END : ""),
     "等级 " + BOLD + player.level + END + "   攻击 " + attackOf(player) + "   防御 " + guardOf(player),
     "经验 " + bar(player.xp, xpNeeded(player.level), 20, CYAN),
     "武器 " + weapon + "   护甲 " + armor,
@@ -934,6 +970,10 @@ function companionRow(player) {
   const cd = critMultOf(player) - 2, eb = elemBonusOf(player);
   if (cd > 0.001) parts.push(RED + "暴伤 +" + Math.round(cd * 100) + "%" + END);
   if (eb > 0.001) parts.push(CYAN + "元素伤害 +" + Math.round(eb * 100) + "%" + END);
+  if (Array.isArray(player.relics) && player.relics.length) {
+    const names = player.relics.map((k) => RELIC_BY_KEY[k] ? RELIC_BY_KEY[k].color + RELIC_BY_KEY[k].name + END : k);
+    parts.push("圣物 " + names.join("·"));
+  }
   return parts.length ? parts.join("   ") : GREY + "尚无宠物 / 元素" + END;
 }
 
@@ -949,13 +989,14 @@ function setRow(player) {
 
 function renderAdventure(player, log) {
   const info = classOf(player);
+  const biome = biomeOf(player.depth || 1);
   const rows = [BOLD + (player.daily ? "每日挑战" : "地牢冒险") + END + "   " + info.color + info.name + END + "   " +
-                GREY + "第 " + player.depth + " 层" + END +
+                GREY + "第 " + player.depth + " 层" + END + "  " + biome.color + "【" + biome.name + "】" + END +
                 (player.seed ? "   " + GREY + "种子 " + player.seed + END : ""), SEP];
   rows.push(...statusRows(player));
   rows.push(SEP);
   rows.push(...log.slice(-7).map((line) => GREY + "·" + END + " " + line));
-  show(rows);
+  show(rows, biome.color);
 }
 
 /** 把怪物的特长写成一小句，跟在血条后面（普通怪就是空的）。 */
@@ -987,8 +1028,10 @@ function renderCombat(player, monster, log) {
   const elemTag = monster.element && ELEMENTS[monster.element]
     ? "  " + ELEMENTS[monster.element].color + ELEMENTS[monster.element].name + "系" + END : "";
   const phaseTag = monster.boss && monster.phase ? "  " + RED + "阶段 " + monster.phase + END : "";
+  const biome = biomeOf(player.depth || 1);
   const rows = [
-    nameColor + monster.name + END + "   " + GREY + "Lv." + monster.level + END + elemTag + phaseTag,
+    nameColor + monster.name + END + "   " + GREY + "Lv." + monster.level + END + elemTag + phaseTag +
+      "  " + biome.color + biome.name + END,
     "敌血 " + bar(monster.hp, monster.max_hp, 18, PURPLE) + monsterTrait(monster),
     "能量 " + bar(player.energy || 0, ENERGY_MAX, 18, GOLD) + (player.energy >= ENERGY_MAX ? "  " + GOLD + BOLD + "大招就绪" + END : ""),
     SEP,
@@ -1071,8 +1114,18 @@ function itemRows(player, item) {
   return rows;
 }
 
+function repairCost() { return 2; }
+function shardValue(item) {
+  const map = { common: 1, rare: 3, epic: 6, legendary: 12 };
+  return map[item.rarity] || 1;
+}
+function needsRepair(player) {
+  return [player.weapon, player.armor].some((it) => it && durabilityOf(it) < it.max_durability);
+}
+
 async function renderBag(player, log) {
-  const rows = [BOLD + "背包" + END + "   " + GREY + player.bag.length + "/" + BAG_LIMIT + END, SEP];
+  const rows = [BOLD + "背包" + END + "   " + GREY + player.bag.length + "/" + BAG_LIMIT + END +
+                "   " + CYAN + "魔晶 " + (player.shards || 0) + END, SEP];
   if (player.bag.length) {
     player.bag.forEach((item, i) => {
       const lines = itemRows(player, item);
@@ -1086,6 +1139,8 @@ async function renderBag(player, log) {
   show(rows, GREEN);
   // 按钮上带编号，跟上面列表对得上号（同名的两件也能分清是哪一个）
   const choices = player.bag.map((item, i) => ({ key: String(i + 1), label: (i + 1) + " " + item.name }));
+  if (player.bag.some((it) => it.kind !== "potion")) choices.push({ key: "X", label: "分解" });
+  if ((player.shards || 0) >= repairCost() && needsRepair(player)) choices.push({ key: "F", label: "修耐久（2魔晶）" });
   if (player.bag.length) choices.push({ key: "D", label: "丢弃" });
   choices.push({ key: "0", label: "返回" });
   return await ask(choices);
@@ -1095,8 +1150,10 @@ async function renderBag(player, log) {
 // ===== 七、规则 =====
 
 function heal(player, amount) {
+  const real = biomeOf(player.depth || 1).key === "swamp" && amount > 0
+    ? Math.max(1, Math.floor(amount * 0.8)) : amount;
   const before = player.hp;
-  player.hp = Math.min(player.max_hp, player.hp + amount);
+  player.hp = Math.min(player.max_hp, player.hp + real);
   return player.hp - before;
 }
 
@@ -1265,11 +1322,37 @@ async function openPrestige(player, log) {
   return null;
 }
 
+
+/** v2.3 圣物殿堂：打赢首领后从没拿过的圣物里抽 3 个任选其一，永久生效。 */
+async function chooseRelic(player, log) {
+  if (!Array.isArray(player.relics)) player.relics = [];
+  const pool = RELICS.filter((r) => !player.relics.includes(r.key));
+  if (!pool.length) return;
+  const picks = [];
+  while (picks.length < 3 && pool.length) {
+    picks.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
+  }
+  const rows = [BOLD + GOLD + "✦ 圣物殿堂 ✦" + END + "   " + GREY + "选一件，本局永久有效（不占格子）" + END, SEP];
+  picks.forEach((r, i) => rows.push("[" + (i + 1) + "] " + r.color + BOLD + r.name + END + "   " + r.text));
+  show(rows, GOLD);
+  const choices = picks.map((r, i) => ({ key: String(i + 1), label: "拿走圣物：" + r.name }));
+  const choice = await ask(choices);
+  const got = picks[Number(choice) - 1];
+  player.relics.push(got.key);
+  if (got.key === "hourglass") CURRENT_HOURGLASS = true;
+  add(log, got.color + BOLD + "获得圣物「" + got.name + "」" + END + GREY + "——" + got.text + END);
+  flash("gold");
+  pause(0.6);
+}
+
 async function victory(player, monster, log) {
   player.kills += 1;
   petGainKill(player, log);        // 宠物成长：每 5 杀升 1 级
   // 转生加成：金币获取按转生次数提升
-  const goldGain = Math.floor(monster.gold * (1 + prestigeBonus(player.prestige || 0).gold));
+  const goldMult = 1 + prestigeBonus(player.prestige || 0).gold +
+    (hasRelic(player, "hourglass") ? 0.40 : 0) +
+    (biomeOf(player.depth || 1).key === "void" ? 0.25 : 0);
+  const goldGain = Math.floor(monster.gold * goldMult);
   player.gold += goldGain;
   add(log, GOLD + "你击败了 " + monster.name + "，拾到 " + goldGain + " 枚金币。" + END);
   pause(0.6);
@@ -1290,6 +1373,7 @@ async function victory(player, monster, log) {
     add(log, lootColor(loot) + "你夺走了 " + gearWrap(loot, itemName(loot)) + qualityTag(loot) + "！" + END);
     if (loot.perfect) flash("white");   // 爆出极品，全屏白光一闪
     pause(0.8);
+    await chooseRelic(player, log);      // v2.3 打赢首领后，圣物殿堂三选一
   } else if (monster.elite) {
     // 精英房：必掉一件紫装，再撒一把金币雨
     const loot = randomItem(player.depth, true, "epic");
@@ -1356,7 +1440,12 @@ function playerStrike(player, monster, log, heavy) {
   let damage;
   let crit = false;
   // 元素克制倍率（武器附魔优先）× 元素伤害词条的额外乘区（v2.2）
-  const elem = elementMult(attackElement(player), monster.element) * (1 + elemBonusOf(player));
+  const atkEl = attackElement(player);
+  const bKey = biomeOf(player.depth || 1).key;
+  const envAtk = (bKey === "lava" && atkEl === "fire" ? 1.30 : 1) *
+                 (bKey === "void" ? 1.15 : 1) *
+                 (hasRelic(player, "berserk_heart") && player.hp < player.max_hp * 0.5 ? 1.30 : 1);
+  const elem = elementMult(atkEl, monster.element, player) * (1 + elemBonusOf(player)) * envAtk;
   const elemTag = elem > 1 ? GREEN + "克制！" + END + " " : elem < 1 ? GREY + "被抗… " + END : "";
   if (heavy) {
     if (Math.random() < 0.35) {
@@ -1396,7 +1485,8 @@ function gainEnergy(player, log, amount) {
 /** 大招：消耗全部能量，对怪造成 3 倍攻击的真实伤害（无视护甲），必中。 */
 function useUltimate(player, monster, log) {
   player.energy = 0;
-  const damage = Math.max(1, Math.round(damageOf(attackOf(player) * 3, 0) * elementMult(attackElement(player), monster.element) * (1 + elemBonusOf(player))));
+  const bKey = biomeOf(player.depth || 1).key;
+  const damage = Math.max(1, Math.round(damageOf(attackOf(player) * 3, 0) * elementMult(attackElement(player), monster.element, player) * (1 + elemBonusOf(player)) * (bKey === "void" ? 1.15 : 1)));
   add(log, RED + BOLD + "★ 全屏大招！" + END + " 能量倾泻而出，" + PURPLE + monster.name + END +
            " 硬吃 " + GOLD + damage + END + " 点伤害！");
   flash("gold");
@@ -1412,7 +1502,13 @@ function useUltimate(player, monster, log) {
 function dealDamage(player, monster, log, damage, crit) {
   monster.hp -= damage;
   floatDamage("-" + damage, crit);   // 怪物头顶飘出伤害数字
-  if (crit) flash("gold");           // 暴击时屏幕边缘闪一圈金边
+  if (crit) {
+    flash("gold");           // 暴击时屏幕边缘闪一圈金边
+    if (hasRelic(player, "vampire_fang")) {
+      const f = heal(player, 3);
+      if (f > 0) add(log, PURPLE + "血族獠牙吸取 " + f + " 点生命。" + END);
+    }
+  }
   const stole = Math.floor(damage * stealOf(player));
   if (stole > 0) {
     const gained = heal(player, stole);
@@ -1480,7 +1576,7 @@ function useSkill(player, monster, log, skill, cooldowns) {
   } else if (skill.mult) {
     // 通用主动：伤害倍率写在技能表里，ignoreDef 的技能直接不吃护甲
     const defense = skill.ignoreDef ? 0 : pierceDefense(player, monster);
-    const elem = (skill.elemBoost ? elementMult(attackElement(player), monster.element) : 1) * (1 + elemBonusOf(player));
+    const elem = (skill.elemBoost ? elementMult(attackElement(player), monster.element, player) : 1) * (1 + elemBonusOf(player));
     const damage = Math.max(1, Math.round(damageOf(attackOf(player) * skill.mult, defense) * elem));
     add(log, GOLD + BOLD + skill.name + "！" + END + " " + PURPLE + monster.name + END +
              (elem > 1 ? " " + GREEN + "元素克制！" + END : "") + " 受到 " + GOLD + damage + END + " 点伤害。");
@@ -1521,6 +1617,25 @@ function skillChoices(player, cooldowns) {
  * 怪物出手。round 是这一场打到了第几回合（首领每 3 回合放一次绝招）。
  * 出手前先按"闪避"判定，闪开了就一点伤害都不吃。
  */
+
+/** v2.3 玩家扣血统一兜底：玄武盾核减伤 10%、不死鸟羽毛挡死一次。 */
+function hurtPlayer(player, rawDmg, log, monsterElem) {
+  const bKey = biomeOf(player.depth || 1).key;
+  let dmg = rawDmg;
+  if (bKey === "lava" && monsterElem === "fire") dmg = Math.round(dmg * 1.25);
+  if (bKey === "void") dmg = Math.round(dmg * 1.15);
+  if (hasRelic(player, "shield_core")) dmg = Math.max(1, Math.floor(dmg * 0.90));
+  player.hp -= dmg;
+  if (player.hp <= 0 && hasRelic(player, "phoenix") && !(player.relic_flags && player.relic_flags.phoenix)) {
+    if (!player.relic_flags) player.relic_flags = {};
+    player.relic_flags.phoenix = true;
+    player.hp = Math.max(1, Math.floor(player.max_hp * 0.35));
+    add(log, RED + BOLD + "不死鸟羽毛燃起金焰——替你挡下致命一击，恢复至 " + player.hp + " 生命！" + END);
+    flash("gold");
+  }
+  return dmg;
+}
+
 function monsterStrike(player, monster, log, round) {
   // 多阶段首领：血掉到 2/3 进第 2 阶段（狂暴加攻），掉到 1/3 进第 3 阶段（更凶+每回合回血）
   if (monster.boss && monster.phase) {
@@ -1559,8 +1674,7 @@ function monsterStrike(player, monster, log, round) {
   }
   // 残血自爆：血掉到三成以下它就抱着你一起炸，这一下躲不掉
   if (monster.boom && monster.hp <= monster.max_hp * 0.3) {
-    const hurt = damageOf(monster.atk * 2.5, guardOf(player));
-    player.hp -= hurt;
+    const hurt = hurtPlayer(player, damageOf(monster.atk * 2.5, guardOf(player)), log, monster.element);
     flash("red");                    // 自爆把你炸伤了，屏幕边闪一下红
     monster.hp = 0;
     add(log, RED + BOLD + monster.name + " 全身发白，嘶嘶作响——轰！它炸成了碎片，你受到 " + hurt + " 点伤害。" + END);
@@ -1575,8 +1689,7 @@ function monsterStrike(player, monster, log, round) {
   if (monster.boss && round % 3 === 0) {
     // 首领的绝招：一半概率是双倍重击，一半概率是吼一声回血
     if (Math.random() < 0.5) {
-      const hurt = damageOf(monster.atk * 2, guardOf(player));
-      player.hp -= hurt;
+      const hurt = hurtPlayer(player, damageOf(monster.atk * 2, guardOf(player)), log, monster.element);
       flash("red");                  // 首领绝招砸中你，屏幕边闪一下红
       add(log, RED + BOLD + monster.name + " 高举双臂砸下——绝招！你受到 " + hurt + " 点伤害。" + END);
     } else {
@@ -1588,8 +1701,7 @@ function monsterStrike(player, monster, log, round) {
     return;
   }
   // 幽灵是虚体，你的防御对它没用
-  const damage = damageOf(monster.atk, monster.pierce ? 0 : guardOf(player));
-  player.hp -= damage;
+  const damage = hurtPlayer(player, damageOf(monster.atk, monster.pierce ? 0 : guardOf(player)), log, monster.element);
   flash("red");                      // 挨打了，屏幕边闪一下红
   if (monster.pierce) add(log, RED + monster.name + " 穿过你的护甲，你受到 " + damage + " 点伤害。" + END);
   else add(log, RED + monster.name + " 攻来，你受到 " + damage + " 点伤害。" + END);
@@ -1630,8 +1742,7 @@ function monsterStrike(player, monster, log, round) {
     add(log, PURPLE + monster.name + " 腹部鼓动，一只小蜘蛛从卵囊里钻了出来！（助阵 " + monster.minions + "/2）" + END);
   }
   if (monster.minions > 0 && player.hp > 0) {
-    const bite = Math.max(1, damageOf(Math.floor(monster.atk * 0.35) * monster.minions, guardOf(player)));
-    player.hp -= bite;
+    const bite = hurtPlayer(player, Math.max(1, damageOf(Math.floor(monster.atk * 0.35) * monster.minions, guardOf(player))), log, monster.element);
     flash("red");
     add(log, RED + monster.minions + " 只小蜘蛛扑上来撕咬，你受到 " + bite + " 点伤害。" + END);
   }
@@ -1671,12 +1782,58 @@ async function openBag(player, log) {
   while (true) {
     const choice = await renderBag(player, log);
     if (choice === "0") return;
+    if (choice === "X") {
+      await disassembleFromBag(player, log);   // 分解模式：装备化作魔晶
+      continue;
+    }
+    if (choice === "F") {
+      await repairEquipped(player, log);       // 花 2 魔晶把身上武器/护甲全修满
+      continue;
+    }
     if (choice === "D") {
       await discardFromBag(player, log);   // 丢弃模式：再点一次编号就扔
       continue;
     }
     await useItem(player, Number(choice) - 1, log);
   }
+}
+
+/** v2.3 分解装备：把背包里不用的装备拆成魔晶（普通+1/稀有+3/史诗+6/传说+12）。 */
+async function disassembleFromBag(player, log) {
+  while (true) {
+    const gear = player.bag.filter((it) => it.kind !== "potion");
+    if (!gear.length) return;
+    const rows = [BOLD + CYAN + "分解装备" + END + "   " + GREY + "现有魔晶 " + (player.shards || 0) + END, SEP];
+    gear.forEach((item, i) => {
+      const lines = itemRows(player, item);
+      rows.push("[" + (i + 1) + "] " + lines[0] + "   " + CYAN + "+" + shardValue(item) + " 魔晶" + END);
+      for (const line of lines.slice(1)) rows.push(line);
+    });
+    rows.push(SEP);
+    show(rows, CYAN);
+    const choices = gear.map((item, i) => ({ key: String(i + 1), label: (i + 1) + " " + item.name + "(+" + shardValue(item) + ")" }));
+    choices.push({ key: "0", label: "返回" });
+    const choice = await ask(choices);
+    if (choice === "0") return;
+    const target = gear[Number(choice) - 1];
+    player.bag.splice(player.bag.indexOf(target), 1);
+    const got = shardValue(target);
+    player.shards = (player.shards || 0) + got;
+    add(log, CYAN + "你把 " + target.name + " 分解，得到 " + got + " 颗魔晶。" + END);
+    pause(0.3);
+  }
+}
+
+/** v2.3 修复耐久：花 2 魔晶把身上受损的武器/护甲全修回满耐久。 */
+async function repairEquipped(player, log) {
+  if ((player.shards || 0) < repairCost() || !needsRepair(player)) return;
+  player.shards -= repairCost();
+  for (const slot of ["weapon", "armor"]) {
+    if (player[slot]) player[slot].durability = player[slot].max_durability;
+  }
+  add(log, GREEN + BOLD + "消耗 2 魔晶，身上装备耐久全部回满！" + END);
+  flash("white");
+  pause(0.4);
 }
 
 /** 丢弃模式：列出编号，点哪个扔哪个，装备和药水都能扔。 */
@@ -1707,6 +1864,7 @@ function wearGear(player, log) {
   for (const slot of ["weapon", "armor"]) {
     const item = player[slot];
     if (!item) continue;
+    if (hasRelic(player, "whetstone") && Math.random() < 0.5) continue;
     item.durability = durabilityOf(item) - 1;
     if (item.durability > 0) continue;
     player[slot] = null;
@@ -2131,6 +2289,7 @@ async function blacksmith(player, log) {
     rows.push("[4] 附魔武器 " + (w
       ? (w.enchant ? ELEMENTS[w.enchant].color + "已附魔：" + ELEMENTS[w.enchant].name + "系" + END : GREY + "未附魔（花 " + enchantPrice(w) + " 金，给武器附上元素，普攻/大招按这个元素克制算）" + END)
       : GREY + "空手" + END));
+    rows.push("[5] 魔晶重铸 " + GREY + "（花 5 魔晶重摇武器词条，现有魔晶 " + (player.shards || 0) + "）" + END);
     if (notice) rows.push(SEP, notice);
     show(rows, GOLD);
 
@@ -2139,12 +2298,26 @@ async function blacksmith(player, log) {
       { key: "2", label: "强化护甲" },
       { key: "3", label: "合成装备" },
       { key: "4", label: "附魔武器" },
+      { key: "5", label: "魔晶重铸（5魔晶）" },
       { key: "0", label: "离开" },
     ]);
     notice = "";
     if (choice === "0") { add(log, GREY + "铁匠又抡起了锤子。" + END); pause(0.4); return; }
     if (choice === "4") {
       notice = await enchantWeapon(player, log);
+      pause(0.6);
+      continue;
+    }
+    if (choice === "5") {
+      if (!player.weapon) notice = RED + "空着手没法重铸。" + END;
+      else if ((player.shards || 0) < 5) notice = RED + "魔晶不够（需要 5 颗，去背包分解装备吧）。" + END;
+      else {
+        player.shards -= 5;
+        const r = player.weapon.rarity === "common" ? "rare" : player.weapon.rarity;
+        player.weapon.affixes = rollAffixes(r);
+        notice = CYAN + "魔晶熔入 " + player.weapon.name + "——词条重摇完毕！" + END;
+        flash("white");
+      }
       pause(0.6);
       continue;
     }
@@ -2260,10 +2433,16 @@ function mergeItems(a, b) {
 }
 
 async function advance(player, log) {
+  const prevBiome = biomeOf(player.depth || 1);
   player.depth += 1;
   player.best_depth = Math.max(player.best_depth || 1, player.depth);
   checkAchievements(player, log);
+  const newBiome = biomeOf(player.depth);
   add(log, "你沿着石阶下到第 " + player.depth + " 层。");
+  if (newBiome.key !== prevBiome.key) {
+    add(log, newBiome.color + BOLD + "踏入新区域【" + newBiome.name + "】" + END + GREY + "——" + newBiome.desc + END);
+    flash("white");
+  }
   pause(0.4);
   // 第 5、10、15… 层是固定首领，不掷骰子，它就在楼梯口等着
   if (player.depth % 5 === 0) {
@@ -2381,6 +2560,9 @@ async function loadFromCloud(slot) {
   if (typeof player.crit_dmg !== "number") player.crit_dmg = 0;
   if (typeof player.elem_bonus !== "number") player.elem_bonus = 0;
   if (typeof player.combo !== "number") player.combo = 0;
+  if (!Array.isArray(player.relics)) player.relics = [];
+  if (typeof player.shards !== "number") player.shards = 0;
+  if (!player.relic_flags || typeof player.relic_flags !== "object") player.relic_flags = {};
   return [player, (res.data.log || []).map(String)];
 }
 
@@ -2422,30 +2604,69 @@ async function chooseSlot(action) {
 
 // ===== 九、结局画面 =====
 
+/** v2.3 生成战绩分享卡（发到 B 站评论区/QQ群晒图、附种子）。 */
+function buildShareCard(player) {
+  const info = classOf(player);
+  const w = player.weapon ? player.weapon.name + "+" + player.weapon.value : "空手";
+  const a = player.armor ? player.armor.name + "+" + player.armor.value : "布衣";
+  const rs = (player.relics || []).map((k) => RELIC_BY_KEY[k] ? RELIC_BY_KEY[k].name : k);
+  return [
+    "【地牢 v" + GAME_VERSION + " 战报】",
+    "职业：" + info.name + "｜第 " + (player.best_depth || player.depth) + " 层｜Lv." + player.level + "｜击杀 " + player.kills,
+    "装备：" + w + " / " + a,
+    rs.length ? "圣物：" + rs.join("、") : null,
+    player.seed ? "种子：" + player.seed + "（开局「种子模式」可重玩）" : null,
+    "来挑战：https://dungeon-web.pages.dev",
+  ].filter(Boolean).join("\n");
+}
+function copyShareCard(player) {
+  const card = buildShareCard(player);
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(card).catch(() => {});
+      return card;
+    }
+  } catch {}
+  if (typeof prompt === "function") prompt("长按全选复制你的战报：", card);
+  return card;
+}
+
 async function ending(player) {
   const info = classOf(player);
-  show([
-    BOLD + RED + "你倒下了" + END, SEP,
-    info.color + info.name + END + "  倒在 第 " + player.depth + " 层",
-    "等级 " + player.level + "   击杀 " + player.kills + "   金币 " + GOLD + player.gold + END,
-    (player.seed ? GREY + "种子 " + player.seed + "（开局选「种子模式」输入它可重玩）" + END : ""),
-    "",
-    GREY + "还能再战一局。" + END,
-  ], RED);
-  await ask(CHOICES_AGAIN);
+  let copied = false;
+  while (true) {
+    show([
+      BOLD + RED + "你倒下了" + END, SEP,
+      info.color + info.name + END + "  倒在 第 " + player.depth + " 层",
+      "等级 " + player.level + "   击杀 " + player.kills + "   金币 " + GOLD + player.gold + END,
+      (player.seed ? GREY + "种子 " + player.seed + "（开局选「种子模式」输入它可重玩）" + END : ""),
+      copied ? GREEN + "✔ 战报已复制！快发去 B 站评论区或群里晒一晒～" + END : "",
+      GREY + "还能再战一局。" + END,
+    ], RED);
+    const choices = copied ? CHOICES_AGAIN : [...CHOICES_AGAIN, { key: "S", label: "复制战报" }];
+    if ((await ask(choices)) !== "S") return;
+    copyShareCard(player);
+    copied = true;
+  }
 }
 
 async function farewell(player) {
   const info = classOf(player);
-  show([
-    BOLD + "你离开了地牢" + END, SEP,
-    info.color + info.name + END + "  最深到过 第 " + player.depth + " 层",
-    "等级 " + player.level + "   击杀 " + player.kills + "   金币 " + GOLD + player.gold + END,
-    (player.seed ? GREY + "种子 " + player.seed + "（开局选「种子模式」输入它可重玩）" + END : ""),
-    "",
-    GREY + "存档还在云上，随时回来。" + END,
-  ], GOLD);
-  await ask(CHOICES_AGAIN);
+  let copied = false;
+  while (true) {
+    show([
+      BOLD + "你离开了地牢" + END, SEP,
+      info.color + info.name + END + "  最深到过 第 " + player.depth + " 层",
+      "等级 " + player.level + "   击杀 " + player.kills + "   金币 " + GOLD + player.gold + END,
+      (player.seed ? GREY + "种子 " + player.seed + "（开局选「种子模式」输入它可重玩）" + END : ""),
+      copied ? GREEN + "✔ 战报已复制！快发去 B 站评论区或群里晒一晒～" + END : "",
+      GREY + "存档还在云上，随时回来。" + END,
+    ], GOLD);
+    const choices = copied ? CHOICES_AGAIN : [...CHOICES_AGAIN, { key: "S", label: "复制战报" }];
+    if ((await ask(choices)) !== "S") return;
+    copyShareCard(player);
+    copied = true;
+  }
 }
 
 
@@ -2710,7 +2931,7 @@ async function play() {
     }
     try {
       let [player, log] = newGame(cls);
-      CURRENT_PRESTIGE = 0;
+      CURRENT_PRESTIGE = 0; CURRENT_HOURGLASS = false;
       player.seed = seed;                            // 屏幕显示用，不进存档
       if (daily) {
         player.daily = dayKey;                       // 只是屏幕标记，不进存档
@@ -2753,7 +2974,7 @@ async function play() {
           if (reborn) {
             player = reborn;
             log = [];
-            CURRENT_PRESTIGE = player.prestige || 0;
+            CURRENT_PRESTIGE = player.prestige || 0; CURRENT_HOURGLASS = hasRelic(player, "hourglass");
             add(log, GOLD + "你睁开眼，又是一世新的地牢。" + END);
           }
         } else if (choice === "3") {
@@ -2781,6 +3002,7 @@ async function play() {
                 log = loaded[1];
                 lastSaveSlot = slot;
                 CURRENT_PRESTIGE = player.prestige || 0;
+                CURRENT_HOURGLASS = hasRelic(player, "hourglass");
                 add(log, CYAN + "读档成功（槽 " + slot + "）：第 " + player.depth + " 层，等级 " +
                          player.level + "，生命 " + player.hp + "/" + player.max_hp + "。" + END);
               }
